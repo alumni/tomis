@@ -1,11 +1,19 @@
 //! Talks to Docker and Podman. Knows nothing about the UI.
 
+pub mod advice;
 pub mod client;
+pub mod details;
 pub mod discovery;
+pub mod logs;
+pub mod machine;
 pub mod model;
+mod process;
 
-pub use client::{Engine, EngineInfo, EngineKind, ExecSession};
+pub use advice::{Advice, advice};
+pub use client::{ContainerAction, Engine, EngineInfo, EngineKind, ExecSession};
+pub use details::ContainerDetails;
 pub use discovery::{Candidate, Endpoint, Environment, Probe, ProbeFailure, discover};
+pub use logs::LogLine;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -18,6 +26,9 @@ pub enum Error {
     NoShell,
     #[error("{0}")]
     Connection(String),
+    /// A command line tool failed.
+    #[error("{0}")]
+    Tool(String),
 }
 
 impl From<bollard::errors::Error> for Error {

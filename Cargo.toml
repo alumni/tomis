@@ -12,11 +12,13 @@ publish = false
 tomis-engine = { path = "crates/tomis-engine" }
 tomis-terminal = { path = "crates/tomis-terminal" }
 tomis-testing = { path = "crates/tomis-testing" }
-gpui-kit = "1.2"
+gpui-kit = { version = "1.2", features = ["tree-sitter"] }
 bollard = "0.22"
 alacritty_terminal = "0.26"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "process", "io-util"] }
 futures = "0.3"
+jiff = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 

@@ -12,7 +12,8 @@ use bollard::models::{ContainerCreateBody, HostConfig, PortBinding};
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
 };
-use futures::TryStreamExt as _;
+use futures::future::ready;
+use futures::{StreamExt as _, TryStreamExt as _};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 use tomis_engine::{Endpoint, Engine, Environment, discover};
@@ -30,10 +31,10 @@ impl Sandbox {
     /// Uses the first engine that works. Panics if there is none.
     pub fn new() -> Self {
         let runtime = Runtime::new().expect("the system can start threads");
-        let probes = runtime.block_on(discover(&Environment::current()));
-        let engine = probes
-            .into_iter()
-            .find_map(|probe| probe.result.ok())
+        let mut engines =
+            Box::pin(discover(Environment::current()).filter_map(|probe| ready(probe.result.ok())));
+        let engine = runtime
+            .block_on(engines.next())
             .expect("these tests need a running container engine");
         let address = match engine.endpoint() {
             Endpoint::Unix(path) => format!("unix://{}", path.display()),
@@ -104,7 +105,16 @@ impl Sandbox {
 
     /// Creates and starts a container that stays up.
     pub fn run(&self, name: &str, port: Option<u16>) -> String {
-        let id = self.create(name, &["sleep", "600"], port);
+        self.run_command(name, &["sleep", "600"], port)
+    }
+
+    /// Creates and starts a container that runs a shell script.
+    pub fn run_script(&self, name: &str, script: &str, port: Option<u16>) -> String {
+        self.run_command(name, &["sh", "-c", script], port)
+    }
+
+    fn run_command(&self, name: &str, command: &[&str], port: Option<u16>) -> String {
+        let id = self.create(name, command, port);
         self.block_on(self.docker.start_container(&id, None))
             .expect("start the container");
         id
@@ -132,6 +142,12 @@ impl Sandbox {
             Ok::<_, bollard::errors::Error>(text)
         })
         .expect("run a command in the container")
+    }
+
+    /// Whether the container still exists.
+    pub fn exists(&self, container: &str) -> bool {
+        self.block_on(self.docker.inspect_container(container, None))
+            .is_ok()
     }
 
     async fn clean_up(&self) -> Result<(), bollard::errors::Error> {

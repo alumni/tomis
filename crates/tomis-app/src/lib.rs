@@ -1,8 +1,10 @@
 //! Tomis, a container manager for Docker and Podman.
 
+mod assets;
 mod runtime;
 mod stores;
 pub mod theme;
+mod time;
 mod views;
 
 use gpui_kit::prelude::*;
@@ -12,6 +14,8 @@ use gpui_kit::{
 };
 use tomis_engine::Environment;
 
+pub use assets::Assets;
+
 const APP_NAME: &str = "Tomis";
 /// Linux desktops find the window's icon through `tomis.desktop`, by this name.
 const APP_ID: &str = "tomis";
@@ -20,19 +24,17 @@ actions!(tomis, [Quit]);
 
 /// Runs the app until the user quits.
 pub fn run() {
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
-            init(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            open_window(Environment::current(), cx).detach_and_log_err(cx);
-            cx.activate(true);
-        });
+    gpui_kit::application().with_assets(Assets).run(|cx| {
+        init(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        open_window(Environment::current(), cx).detach_and_log_err(cx);
+        cx.activate(true);
+    });
 }
 
 /// Sets up everything windows rely on.

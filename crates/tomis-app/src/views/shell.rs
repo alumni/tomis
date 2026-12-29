@@ -18,6 +18,7 @@ enum Request {
 
 pub struct Shell {
     terminal: Entity<TerminalView>,
+    ended: bool,
     _session: Task<()>,
     _requests: Subscription,
 }
@@ -38,7 +39,7 @@ impl Shell {
         });
 
         let view = terminal.downgrade();
-        let session = cx.spawn(async move |_, cx| {
+        let session = cx.spawn(async move |this, cx| {
             let result = run(engine, container, received, &view, cx).await;
             let message = match result {
                 Ok(()) => "\r\n\x1b[2mThe shell has ended.\x1b[0m\r\n".to_owned(),
@@ -46,9 +47,15 @@ impl Shell {
             };
             view.update(cx, |view, cx| view.feed(message.as_bytes(), cx))
                 .ok();
+            this.update(cx, |this, cx| {
+                this.ended = true;
+                cx.notify();
+            })
+            .ok();
         });
         Self {
             terminal,
+            ended: false,
             _session: session,
             _requests: subscription,
         }
@@ -56,6 +63,10 @@ impl Shell {
 
     pub fn terminal(&self) -> &Entity<TerminalView> {
         &self.terminal
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.ended
     }
 }
 

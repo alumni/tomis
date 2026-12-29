@@ -19,15 +19,15 @@ struct Tour {
 }
 
 impl Tour {
-    fn start() -> Self {
+    fn start(environment: Environment) -> Self {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
-            Arc::new(gpui_kit::assets::Assets),
+            Arc::new(tomis::Assets),
             gpui_kit::platform::current_headless_renderer,
         );
         cx.allow_parking();
         cx.update(tomis::init);
-        let opening = cx.update(|cx| tomis::open_window(Environment::current(), cx));
+        let opening = cx.update(|cx| tomis::open_window(environment, cx));
         let window = cx
             .foreground_executor()
             .block_test(opening)
@@ -66,6 +66,40 @@ impl Tour {
         }
     }
 
+    fn wait_for_label(&mut self, label: &str) {
+        self.wait_for(label, |window, _| {
+            !window.find_all_by_label(label).is_empty()
+        });
+    }
+
+    /// Clicks the first thing with this label once it's there.
+    fn click_label(&mut self, label: &str) {
+        self.wait_for_label(label);
+        self.update(|window, cx| {
+            let target = window.find_all_by_label(label)[0].bounds().center();
+            window.pointer_down(target, MouseButton::Left, cx);
+            window.pointer_up(target, MouseButton::Left, cx);
+        });
+        self.step();
+    }
+
+    fn click(&mut self, id: &'static str) {
+        self.wait_for(id, |window, _| {
+            window
+                .try_find(id)
+                .is_some_and(|element| element.disabled() != Some(true))
+        });
+        self.update(|window, cx| window.click(id, cx));
+        self.step();
+    }
+
+    /// Lets something settle that can't be seen from outside.
+    fn pause(&mut self) {
+        for _ in 0..50 {
+            self.step();
+        }
+    }
+
     fn save(&mut self, name: &str) {
         self.update(|_, _| ());
         let image = self
@@ -78,39 +112,167 @@ impl Tour {
     }
 }
 
-fn main() {
-    let sandbox = Sandbox::new();
-    let web = sandbox.run("web", Some(80));
-    sandbox.create("created", &["true"], None);
-    let web_name = sandbox.name("web");
+/// Passes connections on to the engine, so the tour can cut them without
+/// stopping the engine itself.
+#[cfg(unix)]
+mod relay {
+    use std::io;
+    use std::net::Shutdown;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
 
-    let mut tour = Tour::start();
-    let label = web_name.clone();
-    tour.wait_for("the container to be listed", move |window, _| {
-        !window.find_all_by_label(&label).is_empty()
+    pub struct Relay {
+        path: PathBuf,
+        /// `None` once it's stopped.
+        open: Arc<Mutex<Option<Vec<UnixStream>>>>,
+    }
+
+    impl Relay {
+        pub fn start(path: &Path, engine: &Path) -> Self {
+            // Left behind by a run that didn't finish.
+            let _ = std::fs::remove_file(path);
+            let listener = UnixListener::bind(path).expect("listen for the app");
+            let open = Arc::new(Mutex::new(Some(Vec::new())));
+            let (engine, streams) = (engine.to_owned(), open.clone());
+            thread::spawn(move || {
+                for app in listener.incoming() {
+                    let app = app.expect("accept");
+                    let engine = UnixStream::connect(&engine).expect("reach the engine");
+                    let mut streams = streams.lock().expect("lock");
+                    let Some(streams) = streams.as_mut() else {
+                        return;
+                    };
+                    streams.extend([copy(&app), copy(&engine)]);
+                    pass_on(copy(&app), copy(&engine));
+                    pass_on(engine, app);
+                }
+            });
+            Self {
+                path: path.to_owned(),
+                open,
+            }
+        }
+
+        pub fn stop(self) {
+            let streams = self.open.lock().expect("lock").take();
+            // Wakes the listener, which then sees that it's over.
+            let _ = UnixStream::connect(&self.path);
+            let _ = std::fs::remove_file(&self.path);
+            for stream in streams.into_iter().flatten() {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
+    }
+
+    fn copy(stream: &UnixStream) -> UnixStream {
+        stream.try_clone().expect("copy the handle")
+    }
+
+    fn pass_on(mut from: UnixStream, mut to: UnixStream) {
+        thread::spawn(move || {
+            let _ = io::copy(&mut from, &mut to);
+            let _ = to.shutdown(Shutdown::Write);
+        });
+    }
+}
+
+/// Loses the connection and gets it back.
+#[cfg(unix)]
+fn reconnect(sandbox: &Sandbox) {
+    let tomis_engine::Endpoint::Unix(engine) = sandbox.engine().endpoint() else {
+        return;
+    };
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("relay.sock");
+    let relay = relay::Relay::start(&path, engine);
+    let mut tour = Tour::start(Environment {
+        docker_host: Some(format!("unix://{}", path.display())),
+        ..Environment::current()
     });
+    let info = sandbox.engine().info();
+    let connected = format!("Engine: {} {}", info.kind.label(), info.version);
+    let created = sandbox.name("created");
+    tour.wait_for_label(&created);
+    tour.click("switch-engine");
+    tour.wait_for_label("Look again");
+    tour.pause();
+    tour.save("engines");
+    tour.update(|window, cx| window.press("escape", cx));
+    let ticker = sandbox.name("ticker");
+    sandbox.run_script("ticker", "while true; do echo tick; sleep 1; done", None);
+    tour.click_label(&ticker);
+    tour.click_label("Logs");
+    tour.pause();
+
+    relay.stop();
+    tour.wait_for_label(&format!("{connected}, not answering"));
+    tour.save("lost");
+    let relay = relay::Relay::start(&path, engine);
+    tour.wait_for_label(&connected);
+    // The list is live again.
+    sandbox.run("after", None);
+    tour.wait_for_label(&sandbox.name("after"));
+    for _ in 0..4 {
+        tour.pause();
+    }
+    tour.save("reconnected");
+    relay.stop();
+}
+
+/// What it looks like without an engine. Only works where there is none.
+fn without_engine() {
+    let mut tour = Tour::start(Environment::current());
+    tour.wait_for_label("Engine: No engine");
+    tour.save("no-engine");
+}
+
+const LOGS: &str = "
+echo 'Listening on port 80'
+for i in $(seq 1 60); do echo \"GET /items/$i 200\"; done
+echo 'Error: could not reach the database' >&2
+exec sleep 600
+";
+
+fn main() {
+    if std::env::args().any(|argument| argument == "without-engine") {
+        return without_engine();
+    }
+    let sandbox = Sandbox::new();
+    let web = sandbox.run_script("web", LOGS, Some(80));
+    let created = sandbox.create("created", &["true"], None);
+    let web_name = sandbox.name("web");
+    let created_name = sandbox.name("created");
+
+    let mut tour = Tour::start(Environment::current());
+    tour.wait_for_label(&web_name);
     tour.save("containers");
 
     // A container started while the app is open shows up by itself.
     sandbox.run("late", None);
-    let label = sandbox.name("late");
-    tour.wait_for("the new container to appear", move |window, _| {
-        !window.find_all_by_label(&label).is_empty()
-    });
+    tour.wait_for_label(&sandbox.name("late"));
 
-    tour.update(|window, cx| {
-        let row = window.find_all_by_label(&web_name)[0].bounds().center();
-        window.pointer_down(row, MouseButton::Left, cx);
-        window.pointer_up(row, MouseButton::Left, cx);
+    // The filter leaves only what matches.
+    tour.click("filter-containers");
+    tour.update(|window, cx| window.input(&web_name, cx));
+    tour.wait_for("the others to be filtered out", |window, _| {
+        window.find_all_by_label(&created_name).is_empty()
     });
-    tour.wait_for("a terminal to be offered", |window, _| {
-        window.find("open-shell").disabled() != Some(true)
-    });
-    tour.update(|window, cx| window.click("open-shell", cx));
+    tour.click_label(&web_name);
+    tour.wait_for_label("Copy the full ID");
+    tour.save("overview");
+
+    tour.click_label("Logs");
+    tour.pause();
+    tour.save("logs");
+    tour.click("search-logs");
+    tour.update(|window, cx| window.input("error", cx));
+    tour.pause();
+    tour.save("logs-search");
+
+    tour.click_label("Terminal");
     // The shell must be up before typing, or the first keys could be lost.
-    for _ in 0..50 {
-        tour.step();
-    }
+    tour.pause();
     tour.update(|window, cx| {
         window.input(
             "printf '\\033[1;31mred \\033[42;30mgreen\\033[0m café \\n'; ls --color /; stty size | tee /tmp/size",
@@ -118,9 +280,7 @@ fn main() {
         );
         window.press("enter", cx);
     });
-    for _ in 0..50 {
-        tour.step();
-    }
+    tour.pause();
     tour.save("terminal");
     let size = sandbox.exec(&web, "cat /tmp/size");
     let size: Vec<u16> = size
@@ -136,5 +296,40 @@ fn main() {
         .update(|cx| tomis::theme::apply(ThemeMode::Dark, cx));
     tour.step();
     tour.save("terminal-dark");
+    tour.click_label("Inspect");
+    tour.pause();
+    tour.save("inspect-dark");
+    tour.click_label("Logs");
+    tour.pause();
+    tour.save("logs-dark");
+    tour.cx
+        .update(|cx| tomis::theme::apply(ThemeMode::Light, cx));
+
+    // Stopping changes what's offered.
+    tour.click("container-stop");
+    tour.wait_for("the container to stop", |window, _| {
+        window.try_find("container-start").is_some()
+    });
+
+    // Removing takes a confirmation, and cancelling keeps the container.
+    tour.click("container-more");
+    tour.click_label("Remove…");
+    tour.wait_for_label("Also delete its unnamed volumes");
+    tour.pause();
+    tour.save("remove");
+    tour.click("cancel");
+    tour.pause();
+    assert!(sandbox.exists(&web), "cancelling must not remove anything");
+    tour.click("container-more");
+    tour.click_label("Remove…");
+    tour.click("ok");
+    tour.wait_for("the container to go", |window, _| {
+        window.find_all_by_label(&web_name).is_empty()
+    });
+    tour.save("removed");
+    assert!(!sandbox.exists(&web), "the container should be removed");
+    assert!(sandbox.exists(&created), "others must stay");
+    #[cfg(unix)]
+    reconnect(&sandbox);
     println!("tour finished");
 }

@@ -7,13 +7,18 @@ use std::time::Duration;
 use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions, StartExecResults};
 use bollard::models::SystemVersion;
-use bollard::query_parameters::{EventsOptionsBuilder, ListContainersOptionsBuilder};
+use bollard::query_parameters::{
+    EventsOptionsBuilder, ListContainersOptionsBuilder, LogsOptionsBuilder,
+    RemoveContainerOptionsBuilder,
+};
 use bollard::{API_DEFAULT_VERSION, ClientVersion, Docker};
 use futures::{Stream, StreamExt as _, TryStreamExt as _};
 use tokio::io::AsyncWrite;
 
+use crate::details::ContainerDetails;
 use crate::discovery::Endpoint;
-use crate::model::Container;
+use crate::logs::{LineSplitter, LogLine};
+use crate::model::{Container, ContainerState};
 use crate::{Error, Result};
 
 const TIMEOUT_SECONDS: u64 = 120;
@@ -37,8 +42,48 @@ impl EngineKind {
     }
 }
 
+/// Something to do to a container.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContainerAction {
+    Start,
+    Stop,
+    Restart,
+    Pause,
+    Resume,
+    /// Ends the container at once, without letting it clean up.
+    Kill,
+}
+
+impl ContainerAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Start => "Start",
+            Self::Stop => "Stop",
+            Self::Restart => "Restart",
+            Self::Pause => "Pause",
+            Self::Resume => "Resume",
+            Self::Kill => "Kill",
+        }
+    }
+
+    /// Whether it makes sense in this state.
+    pub fn applies_to(self, state: ContainerState) -> bool {
+        use ContainerState as S;
+        match self {
+            Self::Start => matches!(state, S::Created | S::Exited | S::Unknown),
+            Self::Stop => matches!(state, S::Running | S::Restarting),
+            Self::Restart => matches!(state, S::Running | S::Restarting | S::Exited),
+            Self::Pause => state == S::Running,
+            Self::Resume => state == S::Paused,
+            Self::Kill => matches!(state, S::Running | S::Paused | S::Restarting | S::Stopping),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineInfo {
+    /// The same for every address of one engine. Podman has none.
+    pub id: Option<String>,
     pub kind: EngineKind,
     pub version: String,
     pub arch: String,
@@ -54,6 +99,7 @@ impl From<SystemVersion> for EngineInfo {
             .flatten()
             .any(|component| component.name.to_lowercase().contains("podman"));
         Self {
+            id: None,
             kind: if is_podman {
                 EngineKind::Podman
             } else {
@@ -84,7 +130,11 @@ impl Engine {
             .await
             .map_err(|_| Error::Connection("the engine isn't responding".to_owned()))??;
         let docker = open(&endpoint, &common_version(ping.api_version.as_deref()))?;
-        let info = docker.version().await?.into();
+        let mut info = EngineInfo::from(docker.version().await?);
+        // Podman makes up a new id for every answer.
+        if info.kind == EngineKind::Docker {
+            info.id = docker.info().await?.id;
+        }
         Ok(Self {
             docker,
             endpoint,
@@ -104,6 +154,67 @@ impl Engine {
         let options = ListContainersOptionsBuilder::default().all(true).build();
         let summaries = self.docker.list_containers(Some(options)).await?;
         Ok(summaries.into_iter().map(Container::from).collect())
+    }
+
+    pub async fn run_action(&self, container: &str, action: ContainerAction) -> Result<()> {
+        let docker = &self.docker;
+        match action {
+            ContainerAction::Start => docker.start_container(container, None).await.map(drop)?,
+            ContainerAction::Stop => docker.stop_container(container, None).await.map(drop)?,
+            ContainerAction::Restart => docker.restart_container(container, None).await?,
+            ContainerAction::Pause => docker.pause_container(container).await?,
+            ContainerAction::Resume => docker.unpause_container(container).await?,
+            ContainerAction::Kill => docker.kill_container(container, None).await?,
+        }
+        Ok(())
+    }
+
+    /// Removes a container, stopping it first if it runs. Volumes without a
+    /// name belong to the container alone and go only if `with_volumes`.
+    pub async fn remove_container(&self, container: &str, with_volumes: bool) -> Result<()> {
+        let options = RemoveContainerOptionsBuilder::default()
+            .force(true)
+            .v(with_volumes)
+            .build();
+        Ok(self
+            .docker
+            .remove_container(container, Some(options))
+            .await?)
+    }
+
+    pub async fn container_details(&self, container: &str) -> Result<ContainerDetails> {
+        Ok(self.docker.inspect_container(container, None).await?.into())
+    }
+
+    /// The last `tail` lines, then new ones as they're written. Lines that
+    /// arrive together are delivered together. Ends when the container stops.
+    pub fn logs(
+        &self,
+        container: &str,
+        tail: usize,
+    ) -> impl Stream<Item = Result<Vec<LogLine>>> + Send + use<> {
+        let options = LogsOptionsBuilder::default()
+            .follow(true)
+            .stdout(true)
+            .stderr(true)
+            .timestamps(true)
+            .tail(&tail.to_string())
+            .build();
+        let chunks = self
+            .docker
+            .logs(container, Some(options))
+            .map(Some)
+            .chain(futures::stream::iter([None]));
+        chunks
+            .scan(LineSplitter::default(), |splitter, chunk| {
+                let lines = match chunk {
+                    Some(Ok(chunk)) => Ok(splitter.push(chunk)),
+                    Some(Err(error)) => Err(error.into()),
+                    None => Ok(splitter.finish()),
+                };
+                futures::future::ready(Some(lines))
+            })
+            .try_filter(|lines| futures::future::ready(!lines.is_empty()))
     }
 
     /// Yields whenever containers changed. Ends when the connection is lost.
@@ -230,6 +341,25 @@ mod tests {
     }
 
     #[test]
+    fn only_sensible_actions_are_offered() {
+        use ContainerAction as A;
+        let offered = |state| {
+            [A::Start, A::Stop, A::Restart, A::Pause, A::Resume, A::Kill]
+                .into_iter()
+                .filter(|action| action.applies_to(state))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            offered(ContainerState::Running),
+            [A::Stop, A::Restart, A::Pause, A::Kill]
+        );
+        assert_eq!(offered(ContainerState::Paused), [A::Resume, A::Kill]);
+        assert_eq!(offered(ContainerState::Exited), [A::Start, A::Restart]);
+        assert_eq!(offered(ContainerState::Created), [A::Start]);
+        assert_eq!(offered(ContainerState::Dead), []);
+    }
+
+    #[test]
     fn the_older_api_version_wins() {
         let version = |engine| {
             let version = common_version(engine);
@@ -257,7 +387,12 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(&path).expect("bind");
         let server = tokio::spawn(async move {
             let mut requests = Vec::new();
-            for body in ["", r#"{"Version":"29.1.0","ApiVersion":"1.44"}"#] {
+            let bodies = [
+                "",
+                r#"{"Version":"29.1.0","ApiVersion":"1.44"}"#,
+                r#"{"ID":"one"}"#,
+            ];
+            for body in bodies {
                 let (stream, _) = listener.accept().await.expect("accept");
                 let mut stream = BufReader::new(stream);
                 let mut request = String::new();
@@ -281,9 +416,14 @@ mod tests {
             .await
             .expect("connect");
         assert_eq!(engine.info().version, "29.1.0");
+        assert_eq!(engine.info().id.as_deref(), Some("one"));
         assert_eq!(
             server.await.expect("server"),
-            ["HEAD /_ping HTTP/1.1", "GET /v1.44/version HTTP/1.1"]
+            [
+                "HEAD /_ping HTTP/1.1",
+                "GET /v1.44/version HTTP/1.1",
+                "GET /v1.44/info HTTP/1.1",
+            ]
         );
     }
 

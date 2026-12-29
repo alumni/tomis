@@ -5,9 +5,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use futures::future::join_all;
+use futures::future::ready;
+use futures::{FutureExt as _, Stream, StreamExt as _, stream};
+use serde::Deserialize;
 
 use crate::client::Engine;
+use crate::machine;
 
 /// Generous, because a working engine can be slow to say what it is. One that
 /// hangs is noticed much sooner.
@@ -27,8 +30,13 @@ impl Endpoint {
             (!path.is_empty()).then(|| Self::Unix(path.into()))
         } else {
             let path = address.strip_prefix("npipe://")?;
-            (!path.is_empty()).then(|| Self::NamedPipe(path.replace('\\', "/")))
+            (!path.is_empty()).then(|| Self::pipe(path))
         }
+    }
+
+    /// Windows accepts both kinds of slashes; the HTTP client only one.
+    pub(crate) fn pipe(path: &str) -> Self {
+        Self::NamedPipe(path.replace('\\', "/"))
     }
 
     /// The same endpoint with links followed, so two names for one socket
@@ -60,20 +68,53 @@ pub struct Candidate {
     pub explicit: bool,
 }
 
+impl Candidate {
+    fn found(endpoint: Endpoint) -> Self {
+        Self {
+            endpoint,
+            explicit: false,
+        }
+    }
+}
+
+/// The part of a Docker context's description that matters here.
+#[derive(Deserialize)]
+struct Context {
+    #[serde(rename = "Endpoints")]
+    endpoints: ContextEndpoints,
+}
+
+#[derive(Deserialize)]
+struct ContextEndpoints {
+    docker: ContextEndpoint,
+}
+
+#[derive(Deserialize)]
+struct ContextEndpoint {
+    #[serde(rename = "Host")]
+    host: String,
+}
+
 /// The parts of the environment that discovery reads, so tests can supply
 /// their own.
 #[derive(Clone, Debug, Default)]
 pub struct Environment {
     pub docker_host: Option<String>,
+    /// Where the Docker command line keeps its settings.
+    pub docker_config: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub runtime_dir: Option<PathBuf>,
 }
 
 impl Environment {
     pub fn current() -> Self {
+        let home = std::env::home_dir();
         Self {
             docker_host: std::env::var("DOCKER_HOST").ok(),
-            home: std::env::home_dir(),
+            docker_config: std::env::var_os("DOCKER_CONFIG")
+                .map(PathBuf::from)
+                .or_else(|| Some(home.as_ref()?.join(".docker"))),
+            home,
             runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
         }
     }
@@ -96,12 +137,35 @@ impl Environment {
         let mut seen = HashSet::new();
         explicit
             .into_iter()
-            .chain(well_known.into_iter().map(|endpoint| Candidate {
-                endpoint,
-                explicit: false,
-            }))
+            .chain(
+                well_known
+                    .into_iter()
+                    .chain(self.contexts())
+                    .map(Candidate::found),
+            )
             .filter(|candidate| seen.insert(candidate.endpoint.resolved()))
             .collect()
+    }
+
+    /// Local engines that the user or an installer set up as Docker contexts.
+    fn contexts(&self) -> Vec<Endpoint> {
+        let Some(folder) = &self.docker_config else {
+            return Vec::new();
+        };
+        let Ok(entries) = std::fs::read_dir(folder.join("contexts/meta")) else {
+            return Vec::new();
+        };
+        let mut endpoints: Vec<_> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let text = std::fs::read_to_string(entry.path().join("meta.json")).ok()?;
+                let context: Context = serde_json::from_str(&text).ok()?;
+                Endpoint::parse(&context.endpoints.docker.host)
+            })
+            .collect();
+        // Folders come in no particular order.
+        endpoints.sort_by_key(ToString::to_string);
+        endpoints
     }
 
     fn unix_sockets(&self) -> Vec<Endpoint> {
@@ -151,30 +215,59 @@ impl ProbeFailure {
 }
 
 /// What was found at a candidate.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Probe {
     pub endpoint: Endpoint,
     pub result: Result<Engine, ProbeFailure>,
 }
 
-/// Tries every candidate at once. Working engines come first, each group in
-/// order of preference. Well-known places with nothing there are left out.
-pub async fn discover(environment: &Environment) -> Vec<Probe> {
-    let candidates = environment.candidates();
-    let mut probes: Vec<_> = join_all(candidates.into_iter().map(async |candidate| {
-        let result = probe(&candidate.endpoint).await;
-        let worth_showing = candidate.explicit || !matches!(result, Err(ProbeFailure::NotFound));
-        worth_showing.then_some(Probe {
-            endpoint: candidate.endpoint,
-            result,
+/// Tries every candidate at once and yields what it finds in order of
+/// preference. Leaves out well-known places with nothing there, and other
+/// addresses of an engine that was already found.
+pub fn discover(environment: Environment) -> impl Stream<Item = Probe> + Send {
+    let well_known = async move { environment.candidates() };
+    // Asking Podman takes a moment, so what's already known goes first.
+    let machines = async {
+        machine::endpoints()
+            .await
+            // Without an answer there are no machines to show, and the
+            // well-known places still work.
+            .unwrap_or_default()
+            .into_iter()
+            .map(Candidate::found)
+            .collect()
+    };
+    let mut endpoints = HashSet::new();
+    let mut engines = HashSet::new();
+    stream::iter([well_known.boxed(), machines.boxed()])
+        .buffered(2)
+        .flat_map(stream::iter::<Vec<Candidate>>)
+        .filter(move |candidate| ready(endpoints.insert(candidate.endpoint.resolved())))
+        .map(|candidate| async move {
+            let result = probe(&candidate.endpoint).await;
+            let worth_showing = candidate.explicit
+                || match result {
+                    Err(ProbeFailure::NotFound) => false,
+                    // Root's Podman keeps its socket in a folder that others
+                    // can't look into, whether or not it runs.
+                    Err(ProbeFailure::PermissionDenied) => is_visible(&candidate.endpoint),
+                    _ => true,
+                };
+            worth_showing.then_some(Probe {
+                endpoint: candidate.endpoint,
+                result,
+            })
         })
-    }))
-    .await
-    .into_iter()
-    .flatten()
-    .collect();
-    probes.sort_by_key(|probe| probe.result.is_err());
-    probes
+        .buffered(16)
+        .filter_map(ready)
+        .filter(move |probe| {
+            let id = probe
+                .result
+                .as_ref()
+                .ok()
+                .and_then(|engine| engine.info().id.clone());
+            ready(id.is_none_or(|id| engines.insert(id)))
+        })
 }
 
 async fn probe(endpoint: &Endpoint) -> Result<Engine, ProbeFailure> {
@@ -186,6 +279,13 @@ async fn probe(endpoint: &Endpoint) -> Result<Engine, ProbeFailure> {
         // A missing pipe only shows up as a failed connection.
         Ok(Err(_)) if matches!(endpoint, Endpoint::NamedPipe(_)) => Err(ProbeFailure::NotFound),
         Ok(Err(_)) | Err(_) => Err(ProbeFailure::NotResponding),
+    }
+}
+
+fn is_visible(endpoint: &Endpoint) -> bool {
+    match endpoint {
+        Endpoint::Unix(path) => path.exists(),
+        Endpoint::NamedPipe(_) => true,
     }
 }
 
@@ -240,6 +340,33 @@ mod tests {
         assert!(first.explicit);
     }
 
+    #[test]
+    fn local_docker_contexts_are_used() {
+        let config = tempfile::tempdir().expect("temp dir");
+        let add = |name: &str, text: &str| {
+            let folder = config.path().join("contexts/meta").join(name);
+            std::fs::create_dir_all(&folder).expect("create dir");
+            std::fs::write(folder.join("meta.json"), text).expect("write");
+        };
+        let context = |host: &str| {
+            format!(
+                r#"{{"Name":"x","Metadata":{{}},"Endpoints":{{"docker":{{"Host":"{host}"}}}}}}"#
+            )
+        };
+        add("local", &context("unix:///opt/engine.sock"));
+        add("remote", &context("ssh://me@server"));
+        add("broken", "not json");
+        let environment = Environment {
+            docker_config: Some(config.path().into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            environment.contexts(),
+            [Endpoint::Unix("/opt/engine.sock".into())]
+        );
+        assert_eq!(Environment::default().contexts(), []);
+    }
+
     #[cfg(unix)]
     mod sockets {
         use super::*;
@@ -288,6 +415,32 @@ mod tests {
                 result,
                 Err(ProbeFailure::PermissionDenied) | Ok(())
             ));
+        }
+
+        #[tokio::test]
+        async fn sockets_that_cannot_be_seen_are_left_out() {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let folder = dir.path().join("podman");
+            std::fs::create_dir(&folder).expect("create dir");
+            let _listener = UnixListener::bind(folder.join("podman.sock")).expect("bind");
+            let allow = |mode| {
+                let permissions = std::fs::Permissions::from_mode(mode);
+                std::fs::set_permissions(&folder, permissions).expect("chmod");
+            };
+            allow(0o000);
+            // Root can look into any folder, as in some CI containers.
+            let hidden = std::fs::read_dir(&folder).is_err();
+            let environment = Environment {
+                runtime_dir: Some(dir.path().into()),
+                ..Default::default()
+            };
+            let found: Vec<_> = discover(environment).collect().await;
+            allow(0o700);
+            if hidden {
+                assert!(found.iter().all(|probe| {
+                    !matches!(&probe.endpoint, Endpoint::Unix(path) if path.starts_with(dir.path()))
+                }));
+            }
         }
     }
 }

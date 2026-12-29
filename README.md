@@ -3,8 +3,9 @@
 A native desktop app for managing containers. It works with Docker and Podman
 on Linux, Windows and macOS.
 
-Tomis is at an early stage: it lists containers, keeps the list current, and
-opens a terminal in a running one.
+Tomis is at an early stage. So far it finds the engines on the machine, keeps a
+live list of containers, starts, stops and removes them, and shows their logs,
+their settings and a terminal.
 
 ## Building
 

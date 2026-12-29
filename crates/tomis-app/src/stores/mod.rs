@@ -2,4 +2,4 @@
 
 mod engine;
 
-pub use engine::{Connection, EngineStore};
+pub use engine::{Connection, EngineStore, Failure};

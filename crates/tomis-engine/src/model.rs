@@ -106,13 +106,20 @@ impl From<ContainerSummary> for Container {
             // Legacy links show up as "other/alias"; the real name has no slash.
             .find(|name| !name.is_empty() && !name.contains('/'))
             .unwrap_or_else(|| short_id(&id).to_owned());
+        let status = summary.status.unwrap_or_default();
+        let state = summary
+            .state
+            .map_or(ContainerState::Unknown, ContainerState::from);
         Self {
             name,
             image: summary.image.unwrap_or_default(),
-            state: summary
-                .state
-                .map_or(ContainerState::Unknown, ContainerState::from),
-            status: summary.status.unwrap_or_default(),
+            // Podman says it's still running and only words the status differently.
+            state: if status == "Stopping" {
+                ContainerState::Stopping
+            } else {
+                state
+            },
+            status,
             ports: ports(summary.ports.unwrap_or_default()),
             created: summary.created.unwrap_or_default(),
             compose_project: summary
@@ -170,6 +177,12 @@ mod tests {
         assert_eq!(container.ports_label(), "5353→53/udp, 8080→80, 443");
         assert_eq!(container.compose_project.as_deref(), Some("shop"));
         assert!(container.state.is_running());
+    }
+
+    #[test]
+    fn podman_containers_that_are_stopping_say_so() {
+        let container = container(r#"{"Id":"abc","State":"running","Status":"Stopping"}"#);
+        assert_eq!(container.state, ContainerState::Stopping);
     }
 
     #[test]
