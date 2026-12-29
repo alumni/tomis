@@ -1,0 +1,88 @@
+//! Tomis, a container manager for Docker and Podman.
+
+mod runtime;
+mod stores;
+pub mod theme;
+mod views;
+
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyWindowHandle, App, KeyBinding, Task, TitlebarOptions, WindowBounds, WindowOptions, actions,
+    px, size,
+};
+use tomis_engine::Environment;
+
+const APP_NAME: &str = "Tomis";
+/// Linux desktops find the window's icon through `tomis.desktop`, by this name.
+const APP_ID: &str = "tomis";
+
+actions!(tomis, [Quit]);
+
+/// Runs the app until the user quits.
+pub fn run() {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx| {
+            init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            open_window(Environment::current(), cx).detach_and_log_err(cx);
+            cx.activate(true);
+        });
+}
+
+/// Sets up everything windows rely on.
+pub fn init(cx: &mut App) {
+    gpui_kit::init(cx);
+    runtime::init(cx).expect("the system can start threads");
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    bind_keys(cx);
+}
+
+fn bind_keys(cx: &mut App) {
+    cx.bind_keys([if cfg!(target_os = "macos") {
+        KeyBinding::new("cmd-q", Quit, None)
+    } else {
+        // Programs in the terminal use Ctrl+Q themselves.
+        KeyBinding::new("ctrl-q", Quit, Some("!Terminal"))
+    }]);
+}
+
+pub fn open_window(
+    environment: Environment,
+    cx: &mut App,
+) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(720.)), cx)),
+        window_min_size: Some(size(px(720.), px(480.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(APP_NAME.into()),
+            ..Default::default()
+        }),
+        app_id: Some(APP_ID.into()),
+        ..Default::default()
+    };
+    let opening = gpui_kit::open_window(options, cx, |window, cx| {
+        theme::sync(window, cx);
+        window
+            .observe_window_appearance(|window, cx| theme::sync(window, cx))
+            .detach();
+        let store = cx.new(|cx| stores::EngineStore::new(environment, cx));
+        cx.new(|cx| views::Workspace::new(store, window, cx))
+    });
+    cx.spawn(async move |_| Ok(opening.await?.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn key_bindings_are_valid(cx: &mut TestAppContext) {
+        cx.update(super::bind_keys);
+    }
+}

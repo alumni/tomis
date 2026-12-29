@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - run: packaging/linux-build-deps.sh
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --features tomis/driver --locked -- -D warnings
+
+  test:
+    name: test (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: &targets
+          - { target: linux-x64, os: ubuntu-24.04 }
+          - { target: linux-arm64, os: ubuntu-24.04-arm }
+          - { target: windows-x64, os: windows-latest }
+          - { target: windows-arm64, os: windows-11-arm }
+          - { target: macos-arm64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - if: runner.os == 'Linux'
+        run: packaging/linux-build-deps.sh
+      - run: cargo test --workspace --locked
+
+  # The real UI against real engines.
+  live:
+    name: live (${{ matrix.engine }}, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [docker, podman]
+        arch: [x64, arm64]
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    env:
+      TOMIS_TEST_ENGINE: ${{ matrix.engine }}
+      TOMIS_TEST_IMAGE: docker.io/library/alpine:3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      # Mesa brings a Vulkan driver that works without a GPU.
+      - run: packaging/linux-build-deps.sh mesa-vulkan-drivers fonts-dejavu-core ${{ matrix.engine == 'podman' && 'podman' || '' }}
+      - if: matrix.engine == 'docker'
+        run: |
+          echo "DOCKER_HOST=unix:///var/run/docker.sock" >> "$GITHUB_ENV"
+          docker pull "$TOMIS_TEST_IMAGE"
+      - if: matrix.engine == 'podman'
+        run: |
+          socket="$RUNNER_TEMP/podman.sock"
+          nohup podman system service --time=0 "unix://$socket" > podman.log 2>&1 &
+          echo "DOCKER_HOST=unix://$socket" >> "$GITHUB_ENV"
+          podman pull "$TOMIS_TEST_IMAGE"
+      - run: cargo test -p tomis-engine --test live --locked -- --ignored
+      - run: cargo test -p tomis --test tour --locked
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tour-${{ matrix.engine }}-${{ matrix.arch }}
+          path: target/tour/*.png
+          if-no-files-found: ignore
+
+  package:
+    name: package (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *targets
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - if: runner.os == 'Linux'
+        run: packaging/linux-build-deps.sh mesa-vulkan-drivers xvfb
+      - run: cargo install cargo-packager --version 0.11.8 --locked
+      - run: packaging/package.sh
+      - name: The app starts and stays up
+        run: |
+          app=target/release/tomis
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a "$app" & else "$app" & fi
+          pid=$!
+          sleep 15
+          kill -0 "$pid"
+          kill "$pid"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tomis-${{ matrix.target }}
+          path: |
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.exe
+            dist/*.dmg
+          if-no-files-found: error

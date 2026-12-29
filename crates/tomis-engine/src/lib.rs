@@ -1,0 +1,52 @@
+//! Talks to Docker and Podman. Knows nothing about the UI.
+
+pub mod client;
+pub mod discovery;
+pub mod model;
+
+pub use client::{Engine, EngineInfo, EngineKind, ExecSession};
+pub use discovery::{Candidate, Endpoint, Environment, Probe, ProbeFailure, discover};
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The engine answered with an error. The message is written for people.
+    #[error("{message}")]
+    Engine { status: u16, message: String },
+    #[error("The container has no shell to run")]
+    NoShell,
+    #[error("{0}")]
+    Connection(String),
+}
+
+impl From<bollard::errors::Error> for Error {
+    fn from(error: bollard::errors::Error) -> Self {
+        match error {
+            bollard::errors::Error::DockerResponseServerError {
+                status_code,
+                message,
+            } => Self::Engine {
+                status: status_code,
+                message,
+            },
+            other => Self::Connection(describe(&other)),
+        }
+    }
+}
+
+/// An error and its causes on one line. HTTP client errors hide the useful
+/// part, such as "connection refused", in the cause.
+fn describe(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
+}

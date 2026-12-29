@@ -1,0 +1,193 @@
+//! What the UI shows, with the differences between engines smoothed out.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use bollard::models::{ContainerSummary, ContainerSummaryStateEnum, PortSummary};
+
+pub const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ContainerState {
+    Running,
+    Paused,
+    Restarting,
+    Created,
+    Stopping,
+    Exited,
+    Dead,
+    Unknown,
+}
+
+impl ContainerState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => "Running",
+            Self::Paused => "Paused",
+            Self::Restarting => "Restarting",
+            Self::Created => "Created",
+            Self::Stopping => "Stopping",
+            Self::Exited => "Exited",
+            Self::Dead => "Dead",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    pub fn is_running(self) -> bool {
+        self == Self::Running
+    }
+}
+
+impl From<ContainerSummaryStateEnum> for ContainerState {
+    fn from(state: ContainerSummaryStateEnum) -> Self {
+        use ContainerSummaryStateEnum as S;
+        match state {
+            S::RUNNING => Self::Running,
+            S::PAUSED => Self::Paused,
+            S::RESTARTING => Self::Restarting,
+            S::CREATED => Self::Created,
+            S::STOPPING | S::REMOVING => Self::Stopping,
+            S::EXITED | S::STOPPED => Self::Exited,
+            S::DEAD => Self::Dead,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// A published or exposed port. Ordered so that published ports come first.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Port {
+    pub host: Option<u16>,
+    pub container: u16,
+    pub protocol: String,
+}
+
+impl fmt::Display for Port {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(host) = self.host {
+            write!(f, "{host}→")?;
+        }
+        write!(f, "{}", self.container)?;
+        if self.protocol != "tcp" {
+            write!(f, "/{}", self.protocol)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Container {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub state: ContainerState,
+    /// The engine's own wording, such as "Up 3 hours".
+    pub status: String,
+    pub ports: Vec<Port>,
+    pub created: i64,
+    pub compose_project: Option<String>,
+}
+
+impl Container {
+    pub fn ports_label(&self) -> String {
+        let ports: Vec<_> = self.ports.iter().map(ToString::to_string).collect();
+        ports.join(", ")
+    }
+}
+
+impl From<ContainerSummary> for Container {
+    fn from(summary: ContainerSummary) -> Self {
+        let id = summary.id.unwrap_or_default();
+        let name = summary
+            .names
+            .unwrap_or_default()
+            .into_iter()
+            .map(|name| name.trim_start_matches('/').to_owned())
+            // Legacy links show up as "other/alias"; the real name has no slash.
+            .find(|name| !name.is_empty() && !name.contains('/'))
+            .unwrap_or_else(|| short_id(&id).to_owned());
+        Self {
+            name,
+            image: summary.image.unwrap_or_default(),
+            state: summary
+                .state
+                .map_or(ContainerState::Unknown, ContainerState::from),
+            status: summary.status.unwrap_or_default(),
+            ports: ports(summary.ports.unwrap_or_default()),
+            created: summary.created.unwrap_or_default(),
+            compose_project: summary
+                .labels
+                .and_then(|mut labels| labels.remove(COMPOSE_PROJECT_LABEL)),
+            id,
+        }
+    }
+}
+
+/// Docker lists a port once per address family, so the same mapping can
+/// appear twice.
+fn ports(ports: Vec<PortSummary>) -> Vec<Port> {
+    let unique: BTreeSet<_> = ports
+        .into_iter()
+        .map(|port| Port {
+            host: port.public_port,
+            container: port.private_port,
+            protocol: port
+                .typ
+                .map_or_else(|| "tcp".to_owned(), |kind| kind.to_string()),
+        })
+        .collect();
+    let mut ports: Vec<_> = unique.into_iter().collect();
+    ports.sort_by_key(|port| (port.host.is_none(), port.host, port.container));
+    ports
+}
+
+pub fn short_id(id: &str) -> &str {
+    let id = id.strip_prefix("sha256:").unwrap_or(id);
+    id.get(..12).unwrap_or(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn container(json: &str) -> Container {
+        serde_json::from_str::<ContainerSummary>(json)
+            .expect("valid summary")
+            .into()
+    }
+
+    #[test]
+    fn docker_ports_are_listed_once_with_published_first() {
+        let container = container(
+            r#"{"Id":"abc","Names":["/web"],"Image":"nginx","State":"running","Status":"Up 2 hours",
+                "Ports":[{"PrivatePort":443,"Type":"tcp"},
+                         {"IP":"0.0.0.0","PrivatePort":80,"PublicPort":8080,"Type":"tcp"},
+                         {"IP":"::","PrivatePort":80,"PublicPort":8080,"Type":"tcp"},
+                         {"IP":"0.0.0.0","PrivatePort":53,"PublicPort":5353,"Type":"udp"}],
+                "Labels":{"com.docker.compose.project":"shop"}}"#,
+        );
+        assert_eq!(container.name, "web");
+        assert_eq!(container.ports_label(), "5353→53/udp, 8080→80, 443");
+        assert_eq!(container.compose_project.as_deref(), Some("shop"));
+        assert!(container.state.is_running());
+    }
+
+    #[test]
+    fn a_link_alias_is_not_taken_for_the_name() {
+        let container = container(r#"{"Id":"abc","Names":["/app/db","/db"]}"#);
+        assert_eq!(container.name, "db");
+    }
+
+    #[test]
+    fn a_nameless_container_shows_its_short_id() {
+        let container = container(r#"{"Id":"0123456789abcdef","Names":[]}"#);
+        assert_eq!(container.name, "0123456789ab");
+        assert_eq!(container.state, ContainerState::Unknown);
+    }
+
+    #[test]
+    fn short_ids_drop_the_digest_prefix() {
+        assert_eq!(short_id("sha256:0123456789abcdef"), "0123456789ab");
+        assert_eq!(short_id("abc"), "abc");
+    }
+}

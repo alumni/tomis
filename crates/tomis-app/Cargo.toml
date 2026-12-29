@@ -1,0 +1,58 @@
+[package]
+name = "tomis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+futures.workspace = true
+gpui-kit.workspace = true
+tokio.workspace = true
+tomis-engine.workspace = true
+tomis-terminal.workspace = true
+
+[features]
+# Lets tests and tools control the running app. Never enabled in releases.
+driver = ["gpui-kit/driver"]
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+tomis-testing.workspace = true
+
+# Drives the real UI against a real engine and draws it offscreen. Needs an
+# engine and a GPU (or a software Vulkan driver), so it's run by name.
+[[test]]
+name = "tour"
+harness = false
+test = false
+
+[package.metadata.packager]
+product-name = "Tomis"
+identifier = "io.github.alumni.tomis"
+description = "Manage Docker and Podman containers"
+authors = ["The Tomis contributors"]
+category = "DeveloperTool"
+license-file = "../../LICENSE-MIT"
+icons = ["../../packaging/icons/*.png", "../../packaging/icons/tomis.ico"]
+before-packaging-command = "cargo build --release --locked -p tomis"
+out-dir = "../../dist"
+
+# Only what's opened at run time and so can't be read from the binary, plus
+# what the binary links to.
+[package.metadata.packager.deb]
+depends = [
+    "libc6",
+    "libgcc-s1",
+    "libvulkan1",
+    "libwayland-client0",
+    "libxcb1",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+]
+section = "utils"
+
+[package.metadata.packager.macos]
+minimum-system-version = "12.0"
+# "-" signs the app for this machine only, which arm64 Macs insist on.
+signing-identity = "-"

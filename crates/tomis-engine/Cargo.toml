@@ -1,0 +1,17 @@
+[package]
+name = "tomis-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bollard.workspace = true
+futures.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"
+tomis-testing.workspace = true
