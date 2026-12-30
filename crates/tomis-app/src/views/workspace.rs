@@ -9,7 +9,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Decorations, Entity, Render, SharedString, Subscription, Window, div, px,
+    AnyElement, Context, Entity, Render, SharedString, Subscription, Window, div, px, relative,
 };
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Advice, Engine, EngineKind, machine};
@@ -129,17 +129,18 @@ impl Workspace {
             _ => "",
         };
         let store = self.store.clone();
-        div().w_full().p_2().child(
+        div().min_w_0().child(
             Button::new("switch-engine")
-                .w_full()
+                .small()
                 .ghost()
                 .accessibility_label(format!("Engine: {label}{status}"))
                 .child(
                     h_flex()
-                        .w_full()
+                        .min_w_0()
                         .gap_2()
                         .child(div().flex_none().size_2().rounded_full().bg(color))
-                        .child(div().flex_1().truncate().child(label))
+                        // Buttons have lines so low that they cut off a "g".
+                        .child(div().truncate().line_height(relative(1.5)).child(label))
                         .child(Icon::new(IconName::ChevronsUpDown).small()),
                 )
                 .dropdown_menu(move |mut menu, _, cx| {
@@ -193,6 +194,16 @@ impl Workspace {
         )
     }
 
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        TitleBar::new().child(
+            h_flex()
+                .min_w_0()
+                .gap_3()
+                .child(div().text_sm().font_medium().child(crate::APP_NAME))
+                .child(self.engine_switcher(cx)),
+        )
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx);
         let sections = Section::ALL.into_iter();
@@ -202,7 +213,6 @@ impl Workspace {
         Sidebar::new("sidebar")
             .collapsible(false)
             .w(px(200.))
-            .header(self.engine_switcher(cx))
             .child(SidebarMenu::new().children(sections.into_iter().map(
                 |(section, label, icon)| {
                     SidebarMenuItem::new(label)
@@ -285,15 +295,8 @@ fn unavailable(advice: &[Advice], cx: &Context<Workspace>) -> AnyElement {
         .into_any_element()
 }
 
-/// Some desktops, such as GNOME on Wayland, leave the title bar and its buttons to
-/// the app. Where the system draws them, this is nothing.
-fn title_bar(window: &Window) -> Option<TitleBar> {
-    matches!(window.window_decorations(), Decorations::Client { .. })
-        .then(|| TitleBar::new().child(crate::APP_NAME))
-}
-
 impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx);
         let connection = store.connection();
         let trouble: Option<SharedString> = match connection {
@@ -337,41 +340,7 @@ impl Render for Workspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .children(title_bar(window))
+            .child(self.title_bar(cx))
             .child(body)
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{TestAppContext, Tiling};
-
-    use super::*;
-
-    struct Titled;
-
-    impl Render for Titled {
-        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().children(title_bar(window))
-        }
-    }
-
-    #[gpui_kit::test]
-    fn window_buttons_are_drawn_only_when_the_desktop_does_not(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let window = cx.add_window(|_, _| Titled).into();
-        let mut has_buttons = |decorations| {
-            cx.simulate_window_decorations_change(window, decorations);
-            cx.update_window(window, |_, window, cx| {
-                window.refresh();
-                window.render_frame(cx);
-                ["minimize", "maximize", "close"].map(|id| window.try_find(id).is_some())
-            })
-            .expect("the window is open")
-        };
-        let tiling = Tiling::default();
-        assert_eq!(has_buttons(Decorations::Client { tiling }), [true; 3]);
-        assert_eq!(has_buttons(Decorations::Server), [false; 3]);
     }
 }

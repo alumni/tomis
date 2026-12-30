@@ -7,10 +7,11 @@ mod stores;
 pub mod theme;
 mod views;
 
+use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, KeyBinding, Task, TitlebarOptions, WindowBounds, WindowOptions, actions,
-    px, size,
+    AnyWindowHandle, App, KeyBinding, Task, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowOptions, actions, px, size,
 };
 use tomis_engine::Environment;
 
@@ -63,10 +64,12 @@ pub fn open_window(
         window_min_size: Some(size(px(720.), px(480.))),
         titlebar: Some(TitlebarOptions {
             title: Some(APP_NAME.into()),
-            ..Default::default()
+            ..TitleBar::title_bar_options()
         }),
+        // The app draws its title bar everywhere, because the engine is picked there.
+        window_decorations: Some(WindowDecorations::Client),
         app_id: Some(APP_ID.into()),
-        ..Default::default()
+        ..TitleBar::window_options()
     };
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
         theme::sync(window, cx);
