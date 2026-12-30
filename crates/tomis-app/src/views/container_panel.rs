@@ -23,6 +23,7 @@ use super::containers::{state_mark, state_text};
 use super::facts;
 use super::logs::LogView;
 use super::shell::Shell;
+use super::stats::StatsView;
 use crate::stores::EngineStore;
 use crate::{format, runtime};
 
@@ -40,17 +41,25 @@ pub enum Tab {
     Overview,
     Logs,
     Terminal,
+    Stats,
     Inspect,
 }
 
 impl Tab {
-    const ALL: [Self; 4] = [Self::Overview, Self::Logs, Self::Terminal, Self::Inspect];
+    const ALL: [Self; 5] = [
+        Self::Overview,
+        Self::Logs,
+        Self::Terminal,
+        Self::Stats,
+        Self::Inspect,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
             Self::Logs => "Logs",
             Self::Terminal => "Terminal",
+            Self::Stats => "Stats",
             Self::Inspect => "Inspect",
         }
     }
@@ -69,6 +78,7 @@ pub struct ContainerPanel {
     json: Entity<EditorState>,
     logs: Option<Entity<LogView>>,
     shell: Option<Entity<Shell>>,
+    stats: Option<Entity<StatsView>>,
     _loading: Task<()>,
     _store: Subscription,
 }
@@ -95,6 +105,7 @@ impl ContainerPanel {
             json,
             logs: None,
             shell: None,
+            stats: None,
             _loading: Task::ready(()),
         };
         panel.load(window, cx);
@@ -119,6 +130,9 @@ impl ContainerPanel {
         let running = self.container.state.is_running();
         if let Some(logs) = &self.logs {
             logs.update(cx, |logs, cx| logs.set_running(running, cx));
+        }
+        if let Some(stats) = &self.stats {
+            stats.update(cx, |stats, cx| stats.set_running(running, cx));
         }
         self.load(window, cx);
     }
@@ -158,6 +172,12 @@ impl ContainerPanel {
                 let running = self.container.state.is_running();
                 self.logs = Some(cx.new(|cx| LogView::new(engine, id, running, window, cx)));
             }
+            Tab::Stats if self.stats.is_none() => {
+                let engine = self.engine.clone();
+                let id = self.container.id.clone();
+                let running = self.container.state.is_running();
+                self.stats = Some(cx.new(|cx| StatsView::new(engine, id, running, cx)));
+            }
             Tab::Terminal => match &self.shell {
                 Some(shell) => shell.read(cx).terminal().focus_handle(cx).focus(window, cx),
                 None => self.open_shell(window, cx),
@@ -189,7 +209,8 @@ impl ContainerPanel {
     /// Stops what only matters while the panel is visible.
     pub fn hide(&mut self) {
         self.logs = None;
-        if self.tab == Tab::Logs {
+        self.stats = None;
+        if matches!(self.tab, Tab::Logs | Tab::Stats) {
             self.tab = Tab::Overview;
         }
     }
@@ -392,6 +413,10 @@ impl ContainerPanel {
                 .children(self.logs.clone())
                 .into_any_element(),
             Tab::Terminal => self.terminal(cx),
+            Tab::Stats => div()
+                .size_full()
+                .children(self.stats.clone())
+                .into_any_element(),
             Tab::Inspect => Editor::new(&self.json)
                 .readonly(true)
                 .appearance(false)

@@ -2,15 +2,17 @@
 
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
+use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla,
-    KeyDownEvent, MouseButton, Pixels, Point, Render, ShapedLine, SharedString, Size,
-    StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill, font,
-    outline, point, px, size,
+    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontStyle,
+    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString, Size, StrikethroughStyle, Task,
+    TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill, font, outline, point, px, size,
 };
 
-use crate::emulator::{Emulator, GridSize};
+use crate::emulator::{Emulator, GridSize, Place};
 use crate::keys;
 use crate::palette::Palette;
 
@@ -36,6 +38,12 @@ pub struct TerminalView {
     emulator: Emulator,
     appearance: Appearance,
     focus: FocusHandle,
+    /// Where the grid was last drawn, to tell what the pointer is on.
+    area: Bounds<Pixels>,
+    cell: Size<Pixels>,
+    selecting: bool,
+    /// Turns of the wheel that don't make a whole line yet.
+    turned: Pixels,
     frame_timeout: Option<Task<()>>,
 }
 
@@ -47,6 +55,10 @@ impl TerminalView {
             emulator: Emulator::default(),
             appearance,
             focus: cx.focus_handle(),
+            area: Bounds::default(),
+            cell: size(px(8.), LINE_HEIGHT),
+            selecting: false,
+            turned: px(0.),
             frame_timeout: None,
         }
     }
@@ -88,15 +100,126 @@ impl TerminalView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if keys::is_paste(&event.keystroke) {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.send(keys::encode_paste(&text, self.emulator.mode()), cx);
-            }
-            cx.stop_propagation();
-        } else if let Some(bytes) = keys::encode(&event.keystroke, self.emulator.mode()) {
-            self.send(bytes, cx);
-            cx.stop_propagation();
+        let keystroke = &event.keystroke;
+        let page = i32::from(self.emulator.size().rows);
+        if keys::is_paste(keystroke) {
+            self.paste(cx);
+        } else if keys::is_copy(keystroke) {
+            self.copy(cx);
+        } else if keystroke.modifiers.shift && keystroke.key == "pageup" {
+            self.emulator.scroll(page);
+        } else if keystroke.modifiers.shift && keystroke.key == "pagedown" {
+            self.emulator.scroll(-page);
+        } else if let Some(bytes) = keys::encode(keystroke, self.emulator.mode()) {
+            self.type_in(bytes, cx);
+        } else {
+            return;
         }
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    /// Sends what the user entered, and shows where it goes.
+    fn type_in(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        self.emulator.clear_selection();
+        self.emulator.scroll_to_end();
+        self.send(bytes, cx);
+        cx.notify();
+    }
+
+    fn copy(&self, cx: &mut Context<Self>) {
+        if let Some(text) = self.emulator.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        self.paste_item(cx.read_from_clipboard(), cx);
+    }
+
+    fn paste_item(&mut self, item: Option<ClipboardItem>, cx: &mut Context<Self>) {
+        if let Some(text) = item.and_then(|item| item.text()) {
+            self.type_in(keys::encode_paste(&text, self.emulator.mode()), cx);
+        }
+    }
+
+    /// What the pointer is on. Outside the grid, the nearest place in it.
+    fn place(&self, position: Point<Pixels>) -> Place {
+        let inside = position - self.area.origin;
+        let column = (inside.x / self.cell.width).max(0.);
+        Place {
+            row: (inside.y / self.cell.height).max(0.) as usize,
+            column: column as usize,
+            in_right_half: column.fract() >= 0.5,
+        }
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        let place = self.place(event.position);
+        if event.modifiers.shift {
+            self.emulator.extend_selection(place);
+        } else {
+            self.emulator.start_selection(place, event.click_count);
+        }
+        self.selecting = true;
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The button was let go outside the window.
+            self.selecting = false;
+            return;
+        }
+        // Dragging past an edge brings more into view.
+        if event.position.y < self.area.top() {
+            self.emulator.scroll(1);
+        } else if event.position.y > self.area.bottom() {
+            self.emulator.scroll(-1);
+        }
+        self.emulator.extend_selection(self.place(event.position));
+        cx.notify();
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.selecting) {
+            return;
+        }
+        match self.emulator.selected_text() {
+            // Linux keeps selected text ready for the middle button.
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            Some(text) => cx.write_to_primary(ClipboardItem::new_string(text)),
+            #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+            Some(_) => {}
+            None => self.emulator.clear_selection(),
+        }
+        cx.notify();
+    }
+
+    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.turned += event.delta.pixel_delta(self.cell.height).y;
+        let lines = (self.turned / self.cell.height).trunc();
+        if lines == 0. {
+            return;
+        }
+        self.turned -= self.cell.height * lines;
+        let lines = lines as i32;
+        let place = self.place(event.position);
+        match keys::encode_wheel(lines, place.row, place.column, self.emulator.mode()) {
+            Some(bytes) => self.send(bytes, cx),
+            None => self.emulator.scroll(lines),
+        }
+        cx.notify();
+        cx.stop_propagation();
     }
 
     fn fit(&mut self, space: Size<Pixels>, cell: Size<Pixels>, cx: &mut Context<Self>) {
@@ -138,6 +261,9 @@ impl TerminalView {
             if flags.contains(Flags::DIM) {
                 foreground.a *= 0.66;
             }
+            let selected = content
+                .selection
+                .is_some_and(|selection| selection.contains(indexed.point));
             let columns = if flags.contains(Flags::WIDE_CHAR) {
                 2
             } else {
@@ -145,6 +271,9 @@ impl TerminalView {
             };
             if filled {
                 frame.fill(row, column, columns, background);
+            }
+            if selected {
+                frame.select(row, column, columns);
             }
 
             let underlined = flags.intersects(Flags::ALL_UNDERLINES);
@@ -186,7 +315,9 @@ impl TerminalView {
         frame.flush(run, cell, window);
 
         let cursor = content.cursor;
-        frame.cursor = (cursor.shape != CursorShape::Hidden).then(|| Cursor {
+        // Out of view when the user has scrolled back.
+        let visible = cursor.point.line.0 + offset < i32::from(self.emulator.size().rows);
+        frame.cursor = (visible && cursor.shape != CursorShape::Hidden).then(|| Cursor {
             row: cursor.point.line.0 + offset,
             column: cursor.point.column.0,
             shape: cursor.shape,
@@ -206,16 +337,29 @@ impl Render for TerminalView {
         let this = cx.entity();
         let focus = self.focus.clone();
         let cursor_color = self.appearance.palette.cursor;
+        let selection_color = self.appearance.palette.selection;
+        let has_selection = self.emulator.selected_text().is_some();
+        let view = cx.entity();
         let font_family = self.appearance.font_family.clone();
         div()
             .id("terminal")
+            .test_support()
             .key_context("Terminal")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .map(|terminal| {
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                let terminal = terminal.on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, _, cx| this.paste_item(cx.read_from_primary(), cx)),
+                );
+                terminal
+            })
             .size_full()
             .overflow_hidden()
             .p(PADDING)
@@ -225,17 +369,38 @@ impl Render for TerminalView {
                     move |bounds, window, cx| {
                         let cell = cell_size(font_family, window);
                         this.update(cx, |this, cx| {
+                            this.area = bounds;
+                            this.cell = cell;
                             this.fit(bounds.size, cell, cx);
                             (this.frame(cell, window), cell)
                         })
                     },
                     move |bounds, (frame, cell), window, cx| {
                         let focused = focus.is_focused(window);
-                        frame.paint(bounds, cell, cursor_color, focused, window, cx);
+                        frame.paint(
+                            bounds,
+                            cell,
+                            (cursor_color, selection_color),
+                            focused,
+                            window,
+                            cx,
+                        );
                     },
                 )
                 .size_full(),
             )
+            .context_menu(move |menu, _, _| {
+                let (copy, paste) = (view.clone(), view.clone());
+                menu.item(
+                    PopupMenuItem::new("Copy")
+                        .disabled(!has_selection)
+                        .on_click(move |_, _, cx| copy.update(cx, |view, cx| view.copy(cx))),
+                )
+                .item(
+                    PopupMenuItem::new("Paste")
+                        .on_click(move |_, _, cx| paste.update(cx, |view, cx| view.paste(cx))),
+                )
+            })
     }
 }
 
@@ -277,6 +442,7 @@ struct Cursor {
 struct Frame {
     font_family: SharedString,
     fills: Vec<(i32, usize, usize, Hsla)>,
+    selected: Vec<(i32, usize, usize)>,
     text: Vec<(i32, usize, ShapedLine)>,
     cursor: Option<Cursor>,
 }
@@ -291,6 +457,15 @@ impl Frame {
             *count += columns;
         } else {
             self.fills.push((row, column, columns, color));
+        }
+    }
+
+    fn select(&mut self, row: i32, column: usize, columns: usize) {
+        match self.selected.last_mut() {
+            Some((last_row, start, count)) if *last_row == row && *start + *count == column => {
+                *count += columns;
+            }
+            _ => self.selected.push((row, column, columns)),
         }
     }
 
@@ -337,7 +512,7 @@ impl Frame {
         self,
         bounds: Bounds<Pixels>,
         cell: Size<Pixels>,
-        cursor_color: Hsla,
+        (cursor_color, selection_color): (Hsla, Hsla),
         focused: bool,
         window: &mut Window,
         cx: &mut App,
@@ -348,6 +523,11 @@ impl Frame {
         for (row, column, columns, color) in self.fills {
             let area = size(cell.width * columns as f32, cell.height);
             window.paint_quad(fill(Bounds::new(position(row, column), area), color));
+        }
+        for (row, column, columns) in self.selected {
+            let area = size(cell.width * columns as f32, cell.height);
+            let area = Bounds::new(position(row, column), area);
+            window.paint_quad(fill(area, selection_color));
         }
         for (row, column, line) in self.text {
             // A glyph that can't be drawn leaves a gap; there's no one to tell.

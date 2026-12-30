@@ -68,7 +68,7 @@ fn a_shell_takes_input_and_follows_the_window_size() {
             .shell(&container)
             .await
             .expect("open a shell");
-        session.resizer.resize(101, 33).await.expect("resize");
+        session.control.resize(101, 33).await.expect("resize");
         session
             .input
             .write_all(b"stty size; echo term=$TERM; exit\n")
@@ -314,5 +314,45 @@ fn pulling_reports_progress_and_brings_the_image() {
             failed |= step.is_err();
         }
         assert!(failed, "a version that doesn't exist must be an error");
+    });
+}
+
+#[test]
+#[ignore = "needs a container engine"]
+fn a_missing_shell_shows_in_the_exit_code() {
+    let sandbox = Sandbox::new();
+    let container = sandbox.run_script("bare", "rm /bin/sh; exec sleep 600", None);
+    std::thread::sleep(Duration::from_millis(500));
+    sandbox.block_on(async {
+        let mut session = match sandbox.engine().shell(&container).await {
+            Ok(session) => session,
+            // Engines may also say so right away.
+            Err(error) => return assert!(matches!(error, Error::NoShell), "{error}"),
+        };
+        while session.output.next().await.is_some() {}
+        let code = session.control.exit_code().await.expect("exit code");
+        assert!(matches!(code, Some(126 | 127)), "{code:?}");
+    });
+}
+
+#[test]
+#[ignore = "needs a container engine"]
+fn usage_is_measured_while_the_container_runs() {
+    let sandbox = Sandbox::new();
+    let container = sandbox.run_script("busy", "while true; do :; done", None);
+    sandbox.block_on(async {
+        let mut stats = Box::pin(sandbox.engine().stats(&container));
+        let measured = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let usage = stats.next().await.expect("more to come").expect("usage");
+                if let Some(rates) = usage.rates {
+                    return (usage, rates);
+                }
+            }
+        });
+        let (usage, rates) = measured.await.expect("rates within 20 seconds");
+        assert!(usage.memory > 0);
+        // It keeps one core busy, or what the machine has left of it.
+        assert!((5. ..150.).contains(&rates.cpu), "{rates:?}");
     });
 }

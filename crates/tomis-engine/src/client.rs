@@ -23,6 +23,7 @@ use crate::logs::{LineSplitter, LogLine};
 use crate::model::{Container, ContainerState};
 use crate::pull::{PullProgress, with_tag};
 use crate::resources::{Details, Image, Network, Target, Volume};
+use crate::stats::{Meter, Usage};
 use crate::{Error, Result};
 
 const TIMEOUT_SECONDS: u64 = 120;
@@ -309,6 +310,20 @@ impl Engine {
             .try_filter(|lines| futures::future::ready(!lines.is_empty()))
     }
 
+    /// What a running container uses, measured every few seconds. Ends when it
+    /// stops.
+    pub fn stats(&self, container: &str) -> impl Stream<Item = Result<Usage>> + Send + use<> {
+        self.docker
+            .stats(container, None)
+            .map_err(Error::from)
+            .scan(Meter::default(), |meter, stats| {
+                futures::future::ready(match stats {
+                    Ok(stats) => meter.measure(stats).map(Ok),
+                    Err(error) => Some(Err(error)),
+                })
+            })
+    }
+
     /// Yields whenever something changed. Ends when the connection is lost.
     pub fn changes(&self) -> impl Stream<Item = Result<Change>> + Send + use<> {
         let kinds = ["container", "image", "volume", "network"].map(str::to_owned);
@@ -349,14 +364,20 @@ impl Engine {
             tty: true,
             ..Default::default()
         };
-        match self.docker.start_exec(&exec.id, Some(options)).await? {
+        let started = self.docker.start_exec(&exec.id, Some(options)).await;
+        match started.map_err(|error| match Error::from(error) {
+            Error::Engine { message, .. } if message.contains("executable file not found") => {
+                Error::NoShell
+            }
+            error => error,
+        })? {
             StartExecResults::Attached { output, input } => Ok(ExecSession {
                 output: output
                     .map(|chunk| chunk.map(LogOutput::into_bytes).map_err(Error::from))
                     .map_ok(|bytes| bytes.to_vec())
                     .boxed(),
                 input,
-                resizer: ExecResizer {
+                control: ExecControl {
                     docker: self.docker.clone(),
                     id: exec.id,
                 },
@@ -370,16 +391,22 @@ impl Engine {
 pub struct ExecSession {
     pub output: Pin<Box<dyn Stream<Item = Result<Vec<u8>>> + Send>>,
     pub input: Pin<Box<dyn AsyncWrite + Send>>,
-    pub resizer: ExecResizer,
+    pub control: ExecControl,
 }
 
 #[derive(Clone)]
-pub struct ExecResizer {
+pub struct ExecControl {
     docker: Docker,
     id: String,
 }
 
-impl ExecResizer {
+impl ExecControl {
+    /// How it ended, or `None` while it runs.
+    pub async fn exit_code(&self) -> Result<Option<i64>> {
+        let state = self.docker.inspect_exec(&self.id).await?;
+        Ok(state.exit_code.filter(|_| state.running != Some(true)))
+    }
+
     pub async fn resize(&self, columns: u16, rows: u16) -> Result<()> {
         let size = ResizeExecOptions {
             height: rows,

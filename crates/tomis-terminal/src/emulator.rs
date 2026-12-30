@@ -5,7 +5,10 @@ use std::time::Instant;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::viewport_to_point;
 use alacritty_terminal::term::{Config, Osc52, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 
@@ -38,6 +41,15 @@ impl Dimensions for GridSize {
     fn columns(&self) -> usize {
         self.columns.into()
     }
+}
+
+/// A place in the visible part of the terminal, counted from its top left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub row: usize,
+    pub column: usize,
+    /// Selecting starts and ends between characters, whichever is nearer.
+    pub in_right_half: bool,
 }
 
 /// Collects what the terminal reports while it processes output.
@@ -152,6 +164,64 @@ impl Emulator {
         &self.term
     }
 
+    /// Moves through earlier output, up for more than 0.
+    pub fn scroll(&mut self, lines: i32) {
+        self.term.scroll_display(Scroll::Delta(lines));
+    }
+
+    pub fn scroll_to_end(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    /// Whether the latest output is out of view.
+    pub fn is_scrolled_back(&self) -> bool {
+        self.term.grid().display_offset() > 0
+    }
+
+    /// Starts to select at a place in the view: characters, or whole words or
+    /// lines after two or three clicks.
+    pub fn start_selection(&mut self, place: Place, clicks: usize) {
+        let kind = match clicks {
+            0 | 1 => SelectionType::Simple,
+            2 => SelectionType::Semantic,
+            _ => SelectionType::Lines,
+        };
+        let (point, side) = self.locate(place);
+        self.term.selection = Some(Selection::new(kind, point, side));
+    }
+
+    pub fn extend_selection(&mut self, place: Place) {
+        let (point, side) = self.locate(place);
+        if let Some(selection) = &mut self.term.selection {
+            selection.update(point, side);
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.term.selection = None;
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.term
+            .selection_to_string()
+            .filter(|text| !text.is_empty())
+    }
+
+    fn locate(&self, place: Place) -> (Point, Side) {
+        let row = place.row.min(usize::from(self.size.rows) - 1);
+        let column = place.column.min(usize::from(self.size.columns) - 1);
+        let offset = self.term.grid().display_offset();
+        let side = if place.in_right_half {
+            Side::Right
+        } else {
+            Side::Left
+        };
+        (
+            viewport_to_point(offset, Point::new(row, Column(column))),
+            side,
+        )
+    }
+
     /// The visible text, one line per row without trailing blanks.
     pub fn visible_text(&self) -> String {
         let mut lines = vec![String::new(); self.size.rows.into()];
@@ -224,6 +294,52 @@ mod tests {
         assert_eq!(emulator.visible_text(), "");
         let _ = emulator.finish_frame();
         assert_eq!(emulator.visible_text(), "draft");
+    }
+
+    fn place(row: usize, column: usize) -> Place {
+        Place {
+            row,
+            column,
+            in_right_half: false,
+        }
+    }
+
+    #[test]
+    fn earlier_output_can_be_scrolled_to_and_selected() {
+        let mut emulator = Emulator::new(GridSize {
+            columns: 20,
+            rows: 3,
+        });
+        let _ = emulator.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        assert_eq!(emulator.visible_text(), "three\nfour\nfive");
+        emulator.scroll(2);
+        assert!(emulator.is_scrolled_back());
+        assert_eq!(emulator.visible_text(), "one\ntwo\nthree");
+
+        emulator.start_selection(place(0, 1), 1);
+        emulator.extend_selection(place(1, 2));
+        assert_eq!(emulator.selected_text().as_deref(), Some("ne\ntw"));
+        emulator.scroll_to_end();
+        assert!(!emulator.is_scrolled_back());
+        assert_eq!(emulator.selected_text().as_deref(), Some("ne\ntw"));
+        emulator.clear_selection();
+        assert_eq!(emulator.selected_text(), None);
+    }
+
+    #[test]
+    fn more_clicks_select_words_and_lines() {
+        let mut emulator = Emulator::default();
+        let _ = emulator.feed(b"cat /etc/hosts now");
+        emulator.start_selection(place(0, 6), 2);
+        assert_eq!(emulator.selected_text().as_deref(), Some("/etc/hosts"));
+        emulator.start_selection(place(0, 6), 3);
+        assert_eq!(
+            emulator.selected_text().as_deref(),
+            Some("cat /etc/hosts now\n")
+        );
+        // A click alone selects nothing.
+        emulator.start_selection(place(0, 6), 1);
+        assert_eq!(emulator.selected_text(), None);
     }
 
     #[test]

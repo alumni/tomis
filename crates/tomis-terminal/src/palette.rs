@@ -9,6 +9,8 @@ pub struct Palette {
     pub foreground: Hsla,
     pub background: Hsla,
     pub cursor: Hsla,
+    /// Behind selected text.
+    pub selection: Hsla,
     /// The 8 normal colours, then the 8 bright ones.
     pub ansi: [Hsla; 16],
 }
@@ -19,6 +21,7 @@ impl Palette {
             foreground,
             background,
             cursor: foreground,
+            selection: Hsla::from(rgb(0x3b82f6)).opacity(0.35),
             ansi: [
                 0x3b4048, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xc8ccd4,
                 0x737b88, 0xf0868e, 0xb1d695, 0xf0d197, 0x84c3f7, 0xd799ea, 0x7accd6, 0xffffff,
@@ -32,6 +35,7 @@ impl Palette {
             foreground,
             background,
             cursor: foreground,
+            selection: Hsla::from(rgb(0x3b82f6)).opacity(0.35),
             ansi: [
                 0x24292f, 0xb3261e, 0x2b7a34, 0x8a5a00, 0x1f5fbf, 0x8436a8, 0x11707c, 0x6b7280,
                 0x57606a, 0xd13b32, 0x3a8f45, 0xa06a00, 0x3a78d6, 0x9d4fc2, 0x1f8a97, 0x8c959f,

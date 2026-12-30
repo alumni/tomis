@@ -1,6 +1,7 @@
 //! Uses the real UI on a real engine and saves what it looks like.
 //!
-//! `cargo test -p tomis --test tour` writes to `target/tour`.
+//! `cargo test -p tomis --test tour` writes to `target/tour`. Add `-- ` and the
+//! name of a part to run only that: containers, stats, resources or reconnect.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -59,8 +60,9 @@ impl Tour {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !self.update(|window, cx| condition(window, cx)) {
             if Instant::now() > deadline {
-                self.save("failed");
-                panic!("waited too long for {what}; see failed.png");
+                let picture = format!("failed-{}", std::process::id());
+                self.save(&picture);
+                panic!("waited too long for {what}; see {picture}.png");
             }
             self.step();
         }
@@ -180,7 +182,9 @@ mod relay {
 
 /// Loses the connection and gets it back.
 #[cfg(unix)]
-fn reconnect(sandbox: &Sandbox) {
+fn reconnect() {
+    let sandbox = Sandbox::new();
+    sandbox.create("created", &["true"], None);
     let tomis_engine::Endpoint::Unix(engine) = sandbox.engine().endpoint() else {
         return;
     };
@@ -221,7 +225,8 @@ fn reconnect(sandbox: &Sandbox) {
 }
 
 /// Looks at images, volumes and networks, and removes what the tour made.
-fn resources(sandbox: &Sandbox) {
+fn resources() {
+    let sandbox = Sandbox::new();
     let volume = sandbox.volume("data");
     let network = sandbox.name("net");
     sandbox.network("net");
@@ -239,6 +244,8 @@ fn resources(sandbox: &Sandbox) {
     tour.wait_for("the image to go", |window, _| {
         window.find_all_by_label(&image).is_empty()
     });
+    // The last dialog must have faded, or it takes the click.
+    tour.pause();
 
     // A download that can't work says why, until it's dismissed.
     tour.click("pull-image");
@@ -337,12 +344,58 @@ exec sleep 600
 fn main() {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["without-engine"] => return without_engine(),
-        ["pull", image] => return pull(image),
-        _ => {}
+        ["without-engine"] => without_engine(),
+        ["pull", image] => pull(image),
+        ["containers"] => containers(),
+        ["stats"] => stats(),
+        ["resources"] => resources(),
+        #[cfg(unix)]
+        ["reconnect"] => reconnect(),
+        [] => {
+            containers();
+            stats();
+            resources();
+            #[cfg(unix)]
+            reconnect();
+        }
+        ref unknown => panic!("there is no part called {unknown:?}"),
     }
+    println!("tour finished");
+}
+
+/// Measures a container that has something to do, then one without a shell.
+fn stats() {
     let sandbox = Sandbox::new();
-    resources(&sandbox);
+    let busy = "while true; do head -c 3000000 /dev/zero > /tmp/x; sync; sleep 0.2; done";
+    sandbox.run_script("busy", busy, None);
+    sandbox.run_script("bare", "rm /bin/sh; exec sleep 600", None);
+    let mut tour = Tour::start(Environment::current());
+    tour.click_label(&sandbox.name("busy"));
+    tour.click_label("Stats");
+    // The scale's middle is only written once there's something to draw, and
+    // Podman measures every 5 seconds.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(22) {
+        tour.step();
+    }
+    tour.save("stats");
+    tour.cx
+        .update(|cx| tomis::theme::apply(ThemeMode::Dark, cx));
+    tour.step();
+    tour.save("stats-dark");
+    tour.cx
+        .update(|cx| tomis::theme::apply(ThemeMode::Light, cx));
+    tour.click_label(&sandbox.name("bare"));
+    tour.click_label("Terminal");
+    tour.wait_for("the terminal to give up", |window, _| {
+        window.try_find("open-shell").is_some()
+    });
+    tour.pause();
+    tour.save("no-shell");
+}
+
+fn containers() {
+    let sandbox = Sandbox::new();
     let web = sandbox.run_script("web", LOGS, Some(80));
     let created = sandbox.create("created", &["true"], None);
     let web_name = sandbox.name("web");
@@ -396,6 +449,33 @@ fn main() {
         "the shell should know the size of the view, not {size:?}"
     );
 
+    // Earlier output can be scrolled to and selected.
+    tour.update(|window, cx| {
+        window.input("seq 100", cx);
+        window.press("enter", cx);
+    });
+    tour.pause();
+    let area = tour.update(|window, _| window.find("terminal").bounds());
+    tour.update(|window, cx| {
+        window.scroll(
+            "terminal",
+            gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., 20.)),
+            cx,
+        );
+        let start = area.origin + gpui_kit::point(gpui_kit::px(9.), gpui_kit::px(40.));
+        window.pointer_down(start, MouseButton::Left, cx);
+        let end = start + gpui_kit::point(gpui_kit::px(12.), gpui_kit::px(72.));
+        window.pointer_move(end, Some(MouseButton::Left), cx);
+        window.pointer_up(end, MouseButton::Left, cx);
+        let copy = if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-shift-c"
+        };
+        window.press(copy, cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("67\n68\n69\n70\n71"));
+    });
     tour.cx
         .update(|cx| tomis::theme::apply(ThemeMode::Dark, cx));
     tour.step();
@@ -433,7 +513,4 @@ fn main() {
     tour.save("removed");
     assert!(!sandbox.exists(&web), "the container should be removed");
     assert!(sandbox.exists(&created), "others must stay");
-    #[cfg(unix)]
-    reconnect(&sandbox);
-    println!("tour finished");
 }

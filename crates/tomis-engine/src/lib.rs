@@ -10,6 +10,7 @@ pub mod model;
 mod process;
 pub mod pull;
 pub mod resources;
+pub mod stats;
 
 pub use advice::{Advice, advice};
 pub use client::{Change, ContainerAction, Engine, EngineInfo, EngineKind, ExecSession};
@@ -28,7 +29,7 @@ pub enum Error {
     Engine { status: u16, message: String },
     #[error("It's still used by {}", .0.join(", "))]
     InUse(Vec<String>),
-    #[error("The container has no shell to run")]
+    #[error("This container has no shell. Its image was made to run a single program.")]
     NoShell,
     #[error("{0}")]
     Connection(String),

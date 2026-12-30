@@ -1,12 +1,15 @@
 //! A shell inside a container, shown in a terminal.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Render, Subscription, Task, Window, div};
 use tokio::io::AsyncWriteExt as _;
-use tomis_engine::Engine;
+use tomis_engine::{Engine, Error};
 use tomis_terminal::{Appearance, GridSize, Palette, TerminalEvent, TerminalView};
 
 use crate::runtime;
@@ -82,19 +85,22 @@ async fn run(
         .update(|cx| runtime::spawn(cx, async move { engine.shell(&container).await }))
         .await?;
     let mut input = session.input;
-    let resizer = session.resizer;
+    let control = session.control.clone();
+    let typed = Arc::new(AtomicBool::new(false));
+    let has_typed = typed.clone();
     let _writer = cx.update(|cx| {
         runtime::spawn(cx, async move {
             while let Some(request) = requests.next().await {
                 match request {
                     Request::Input(bytes) => {
+                        typed.store(true, Ordering::Relaxed);
                         if input.write_all(&bytes).await.is_err() || input.flush().await.is_err() {
                             return;
                         }
                     }
                     // Fails when the shell has just ended; the output says so.
                     Request::Resize(size) => {
-                        let _ = resizer.resize(size.columns, size.rows).await;
+                        let _ = session.control.resize(size.columns, size.rows).await;
                     }
                 }
             }
@@ -104,8 +110,16 @@ async fn run(
     while let Some(bytes) = output.next().await {
         let bytes = bytes?;
         if view.update(cx, |view, cx| view.feed(&bytes, cx)).is_err() {
-            break;
+            return Ok(());
         }
+    }
+    // The code for a program that isn't there. A shell also ends with it after
+    // a mistyped command, but not before anything was typed.
+    let code = cx
+        .update(|cx| runtime::spawn(cx, async move { control.exit_code().await }))
+        .await;
+    if matches!(code, Ok(Some(126 | 127))) && !has_typed.load(Ordering::Relaxed) {
+        return Err(Error::NoShell);
     }
     Ok(())
 }

@@ -5,8 +5,8 @@ on Linux, Windows and macOS.
 
 Tomis is at an early stage. So far it finds the engines on the machine, keeps a
 live list of containers, starts, stops and removes them, and shows their logs,
-their settings and a terminal. It also lists, pulls and removes images, and
-lists and removes volumes and networks.
+their settings, a terminal and charts of what they use. It also lists, pulls and
+removes images, and lists and removes volumes and networks.
 
 ## Building
 

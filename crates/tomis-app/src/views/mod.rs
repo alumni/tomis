@@ -7,6 +7,7 @@ mod logs;
 mod pulls;
 mod resources;
 mod shell;
+mod stats;
 mod workspace;
 
 pub use workspace::Workspace;

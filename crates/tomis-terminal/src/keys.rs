@@ -46,6 +46,45 @@ pub fn is_paste(keystroke: &Keystroke) -> bool {
         }
 }
 
+/// Ctrl+Shift+C, or Command+C on macOS. Plain Ctrl+C interrupts the program.
+pub fn is_copy(keystroke: &Keystroke) -> bool {
+    let modifiers = &keystroke.modifiers;
+    keystroke.key.eq_ignore_ascii_case("c")
+        && if cfg!(target_os = "macos") {
+            modifiers.platform
+        } else {
+            modifiers.control && modifiers.shift
+        }
+}
+
+/// What turning the wheel means to a program that fills the screen, or `None`
+/// if it means scrolling through earlier output. Up for more than 0 lines.
+pub fn encode_wheel(lines: i32, row: usize, column: usize, mode: TermMode) -> Option<Vec<u8>> {
+    let count = lines.unsigned_abs() as usize;
+    if mode.intersects(TermMode::MOUSE_MODE) {
+        let button = if lines > 0 { 64 } else { 65 };
+        let (row, column) = (row + 1, column + 1);
+        let event = if mode.contains(TermMode::SGR_MOUSE) {
+            format!("\x1b[<{button};{column};{row}M").into_bytes()
+        } else {
+            // The old form has a byte for each number and ends at 223.
+            let byte = |number: usize| u8::try_from(number + 32).unwrap_or(u8::MAX);
+            vec![0x1b, b'[', b'M', button + 32, byte(column), byte(row)]
+        };
+        Some(event.repeat(count))
+    } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+        let arrow: &[u8] = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
+            (true, true) => b"\x1bOA",
+            (true, false) => b"\x1b[A",
+            (false, true) => b"\x1bOB",
+            (false, false) => b"\x1b[B",
+        };
+        Some(arrow.repeat(count))
+    } else {
+        None
+    }
+}
+
 /// Wraps pasted text when the program asked to tell it apart from typing.
 pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     // A pasted escape could end the wrapping early and run as typed commands.
@@ -209,6 +248,24 @@ mod tests {
     fn app_shortcuts_are_left_alone() {
         let keystroke = Keystroke::parse("cmd-c").expect("valid keystroke");
         assert_eq!(encode(&keystroke, TermMode::empty()), None);
+    }
+
+    #[test]
+    fn the_wheel_reaches_programs_that_fill_the_screen() {
+        let wheel = |lines, mode| encode_wheel(lines, 4, 9, mode);
+        assert_eq!(wheel(1, TermMode::ALTERNATE_SCROLL), None);
+        let pager = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
+        assert_eq!(wheel(2, pager), Some(b"\x1b[A\x1b[A".to_vec()));
+        assert_eq!(
+            wheel(-1, pager | TermMode::APP_CURSOR),
+            Some(b"\x1bOB".to_vec())
+        );
+        let mouse = TermMode::MOUSE_REPORT_CLICK;
+        assert_eq!(
+            wheel(-1, mouse | TermMode::SGR_MOUSE),
+            Some(b"\x1b[<65;10;5M".to_vec())
+        );
+        assert_eq!(wheel(1, mouse), Some(b"\x1b[M`*%".to_vec()));
     }
 
     #[test]

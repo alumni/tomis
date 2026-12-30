@@ -19,6 +19,17 @@ fn in_zone(time: &str, zone: TimeZone) -> String {
     }
 }
 
+/// The time of day on this computer's clock.
+pub fn clock(seconds: i64) -> String {
+    match Timestamp::from_second(seconds) {
+        Ok(time) => time
+            .to_zoned_datetime(TimeZone::system())
+            .strftime("%H:%M:%S")
+            .to_string(),
+        Err(_) => String::new(),
+    }
+}
+
 /// How long ago something was, both in seconds since 1970.
 pub fn ago(then: i64, now: i64) -> String {
     const MINUTE: i64 = 60;
