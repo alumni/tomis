@@ -1,4 +1,5 @@
-//! The files in a volume, or those a container of an image starts with.
+//! The files in a container or a volume, or those a container of an image
+//! starts with.
 
 use std::collections::HashSet;
 
@@ -7,11 +8,11 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, ListAlignment, ListState, Render, Subscription, Window, div, list,
-    px,
+    AnyElement, App, Context, Entity, ListAlignment, ListState, Render, Subscription, Window, div,
+    list, px,
 };
 
-use super::contents::{self, Contents};
+use super::contents::{self, Contents, Owner};
 use super::file_tree::{self, FileTree, Line};
 use crate::format;
 
@@ -85,16 +86,23 @@ impl FilesView {
                 .py_2()
                 .gap_3()
                 .text_color(cx.theme().muted_foreground)
-                .child(div().flex_1().child(summary(&files.all)))
-                .child(if self.contents.read(cx).can_change() {
-                    let contents = self.contents.clone();
-                    Button::new("read-again")
-                        .label("Read again")
-                        .small()
-                        .on_click(move |_, _, cx| contents.update(cx, Contents::read))
-                        .into_any_element()
-                } else {
-                    "Written in".into_any_element()
+                .child(summary(&files.all))
+                .children(file_tree::counts(&files.all, cx))
+                .when(self.is_like_its_image(&files.all, cx), |row| {
+                    row.child("The same as its image.")
+                })
+                .child(div().flex_1())
+                .child(match self.contents.read(cx).owner() {
+                    Owner::Image(_) => "Written in".into_any_element(),
+                    // They can be different the next time.
+                    Owner::Container(_) | Owner::Volume(_) => {
+                        let contents = self.contents.clone();
+                        Button::new("read-again")
+                            .label("Read again")
+                            .small()
+                            .on_click(move |_, _, cx| contents.update(cx, Contents::read))
+                            .into_any_element()
+                    }
                 })
                 .into_any_element(),
             (Some(Row::File(line)), Some(files)) => self.file(&files.all, line, cx),
@@ -102,11 +110,15 @@ impl FilesView {
         }
     }
 
+    fn is_like_its_image(&self, tree: &FileTree, cx: &App) -> bool {
+        matches!(self.contents.read(cx).owner(), Owner::Container(_)) && tree.counts == [0; 3]
+    }
+
     fn file(&self, tree: &FileTree, line: &Line, cx: &Context<Self>) -> AnyElement {
         let folder = line.node;
         let step = tree.node(folder).step;
         let is_open = self.open_folders.contains(&folder);
-        file_tree::row(format!("image-file-{folder}"), tree, line, is_open, cx)
+        file_tree::row(format!("file-{folder}"), tree, line, is_open, cx)
             .when(tree.has_children(folder), |row| {
                 row.on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(folder, cx)))
             })

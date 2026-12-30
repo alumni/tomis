@@ -1,4 +1,4 @@
-//! Files of an image or a volume in their folders, such as those a step of its build
+//! Files of an image, a container or a volume in their folders, such as those a step of its build
 //! changed.
 
 use std::cmp::Reverse;
@@ -14,10 +14,10 @@ use crate::format;
 
 pub struct Node {
     name: String,
-    /// `None` for a folder that's only here because of what's in it, and when
-    /// it isn't about changes.
+    /// `None` for what didn't change, and for a folder that's only here because
+    /// of what's in it.
     pub kind: Option<FileChangeKind>,
-    /// The step that wrote a file last, when it isn't about changes.
+    /// The step of an image that wrote a file last.
     pub step: Option<usize>,
     pub is_folder: bool,
     /// With everything in it.
@@ -42,6 +42,8 @@ pub struct FileTree {
     top: Vec<usize>,
     /// How many were added, changed and deleted.
     pub counts: [usize; 3],
+    /// Whether anything changed, which takes a column to show.
+    has_marks: bool,
 }
 
 impl FileTree {
@@ -70,12 +72,20 @@ impl FileTree {
             node.size = file.size;
             // What's in a folder can come from many steps.
             node.step = file.step.filter(|_| !file.is_folder);
+            node.kind = file.change;
+            // A folder can count as changed only because of what's in it.
+            let is_own =
+                |kind: &FileChangeKind| !file.is_folder || *kind != FileChangeKind::Changed;
+            if let Some(kind) = file.change.filter(is_own) {
+                tree.counts[kind as usize] += 1;
+            }
         }
         tree.finish()
     }
 
     /// Adds up the folders, and sorts what's in them.
     fn finish(mut self) -> Self {
+        self.has_marks = self.nodes.iter().any(|node| node.kind.is_some());
         // Folders always come before what's in them.
         for index in (0..self.nodes.len()).rev() {
             if let Some(parent) = self.nodes[index].parent {
@@ -138,9 +148,10 @@ impl FileTree {
         self.nodes.is_empty()
     }
 
-    /// How many there are, without the folders.
+    /// How many are there, without the folders.
     pub fn files(&self) -> usize {
-        self.nodes.iter().filter(|node| !node.is_folder).count()
+        let is_there = |node: &&Node| !node.is_folder && node.kind != Some(FileChangeKind::Deleted);
+        self.nodes.iter().filter(is_there).count()
     }
 
     pub fn size(&self) -> u64 {
@@ -203,14 +214,14 @@ pub fn row(
                 .cursor_pointer()
         })
         .child(size(node.size, cx))
-        .when_some(node.kind, |row, kind| {
-            let (mark, _) = describe(kind);
+        .when(tree.has_marks, |row| {
             row.child(
                 div()
                     .flex_none()
                     .w(px(10.))
-                    .text_color(color(kind, cx))
-                    .child(mark),
+                    .when_some(node.kind, |mark, kind| {
+                        mark.text_color(color(kind, cx)).child(describe(kind).0)
+                    }),
             )
         })
         .child(
@@ -236,7 +247,28 @@ pub fn row(
         )
 }
 
-pub fn describe(kind: FileChangeKind) -> (&'static str, &'static str) {
+/// How many files were added, changed and deleted, without those that are 0.
+pub fn counts(tree: &FileTree, cx: &App) -> Vec<Div> {
+    let counts = KINDS.into_iter().zip(tree.counts);
+    counts
+        .filter(|(_, count)| *count > 0)
+        .map(|(kind, count)| {
+            let (mark, word) = describe(kind);
+            h_flex()
+                .gap_1()
+                .child(div().text_color(color(kind, cx)).child(mark))
+                .child(format!("{count} {word}"))
+        })
+        .collect()
+}
+
+const KINDS: [FileChangeKind; 3] = [
+    FileChangeKind::Added,
+    FileChangeKind::Changed,
+    FileChangeKind::Deleted,
+];
+
+fn describe(kind: FileChangeKind) -> (&'static str, &'static str) {
     match kind {
         FileChangeKind::Added => ("+", "added"),
         FileChangeKind::Changed => ("~", "changed"),
@@ -244,7 +276,7 @@ pub fn describe(kind: FileChangeKind) -> (&'static str, &'static str) {
     }
 }
 
-pub fn color(kind: FileChangeKind, cx: &App) -> Hsla {
+fn color(kind: FileChangeKind, cx: &App) -> Hsla {
     match kind {
         FileChangeKind::Added => cx.theme().success,
         FileChangeKind::Changed => cx.theme().warning,
@@ -346,12 +378,35 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_folder_is_marked_but_only_files_are_counted() {
+        use FileChangeKind::{Added, Changed, Deleted};
+        let file = |path: &str, is_folder, change| StoredFile {
+            path: path.to_owned(),
+            is_folder,
+            size: 1,
+            step: None,
+            change,
+        };
+        let tree = FileTree::of_files(vec![
+            file("etc", true, Some(Changed)),
+            file("etc/group", false, Some(Deleted)),
+            file("etc/hosts", false, None),
+            file("etc/passwd", false, Some(Changed)),
+            file("new", true, Some(Added)),
+        ]);
+        assert_eq!(tree.node(0).kind, Some(Changed));
+        assert_eq!(tree.counts, [1, 1, 1]);
+        assert_eq!(tree.files(), 2);
+    }
+
+    #[test]
     fn a_finished_image_tells_the_step_of_its_files_but_not_of_folders() {
         let file = |path: &str, is_folder, size, step| StoredFile {
             path: path.to_owned(),
             is_folder,
             size,
             step: Some(step),
+            change: None,
         };
         let tree = FileTree::of_files(vec![
             file("etc", true, 0, 0),

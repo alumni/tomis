@@ -1,5 +1,4 @@
-//! The files of images and volumes, and which step of an image's build changed
-//! them.
+//! The files of images, containers and volumes, and what changed them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Cursor, Read};
@@ -29,15 +28,18 @@ pub struct FileChange {
     pub size: u64,
 }
 
-/// Something in an image or a volume, as a container finds it.
+/// Something in an image, a container or a volume.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredFile {
     /// Without a slash at the start.
     pub path: String,
     pub is_folder: bool,
     pub size: u64,
-    /// The step that wrote it last, counted from 0. Volumes have none.
+    /// The step of an image that wrote it last, counted from 0.
     pub step: Option<usize>,
+    /// What a container did to it. A folder also counts as changed when only
+    /// something in it did.
+    pub change: Option<FileChangeKind>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -180,6 +182,7 @@ pub(crate) fn read(image: impl Read) -> io::Result<ImageFiles> {
         is_folder: kept.is_folder,
         size: kept.size,
         step: Some(kept.step),
+        change: None,
     });
     Ok(ImageFiles {
         steps,
@@ -207,8 +210,43 @@ pub(crate) fn read_folder(folder: impl Read) -> io::Result<Vec<StoredFile>> {
             is_folder: entry.header().entry_type().is_dir(),
             size: entry.size(),
             step: None,
+            change: None,
         });
     }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+/// Reads everything in a container. `changes` are the paths that differ from
+/// its image, and the deleted ones are added to the others. The result is
+/// sorted by path.
+pub(crate) fn read_container(
+    container: impl Read,
+    changes: Vec<(String, FileChangeKind)>,
+) -> io::Result<Vec<StoredFile>> {
+    let mut changes: HashMap<_, _> = changes
+        .into_iter()
+        .map(|(path, kind)| (clean(path.as_bytes()), kind))
+        .collect();
+    let mut files: Vec<_> = entries(container)?
+        .into_iter()
+        .map(|entry| StoredFile {
+            change: changes.remove(&entry.path),
+            path: entry.path,
+            is_folder: entry.is_folder,
+            size: entry.size,
+            step: None,
+        })
+        .collect();
+    // The rest is gone. What was only added a moment ago isn't worth telling.
+    changes.retain(|_, kind| *kind == FileChangeKind::Deleted);
+    files.extend(changes.into_iter().map(|(path, kind)| StoredFile {
+        path,
+        is_folder: false,
+        size: 0,
+        step: None,
+        change: Some(kind),
+    }));
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
@@ -521,6 +559,40 @@ mod tests {
         assert_eq!(
             read_folder(&archive([("data/", &b""[..])])[..]).expect("read"),
             []
+        );
+    }
+
+    #[test]
+    fn a_container_shows_what_it_changed_and_deleted() {
+        let container = archive([
+            ("etc/", &b""[..]),
+            ("etc/passwd", b"123"),
+            ("etc/hosts", b""),
+            ("new", b"1"),
+        ]);
+        let changes = [
+            ("/etc", Changed),
+            ("/etc/passwd", Changed),
+            ("/etc/group", Deleted),
+            ("/new", Added),
+            // It was there for a moment.
+            ("/tmp/x", Added),
+        ];
+        let changes = changes.map(|(path, kind)| (path.to_owned(), kind));
+        let files = read_container(&container[..], changes.into()).expect("read");
+        let files: Vec<_> = files
+            .iter()
+            .map(|file| (file.path.as_str(), file.size, file.change))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("etc", 0, Some(Changed)),
+                ("etc/group", 0, Some(Deleted)),
+                ("etc/hosts", 0, None),
+                ("etc/passwd", 3, Some(Changed)),
+                ("new", 1, Some(Added)),
+            ]
         );
     }
 

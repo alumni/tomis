@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions, StartExecResults};
-use bollard::models::{EventMessageTypeEnum, SystemVersion};
+use bollard::models::{ChangeType, EventMessageTypeEnum, SystemVersion};
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, CreateImageOptionsBuilder, EventsOptionsBuilder,
     ExportImageOptions, InspectImageOptions, ListContainersOptionsBuilder, ListImagesOptions,
@@ -22,7 +22,7 @@ use tokio::io::AsyncWrite;
 use crate::create::NewContainer;
 use crate::details::ContainerDetails;
 use crate::discovery::Endpoint;
-use crate::files::{self, ImageFiles};
+use crate::files::{self, FileChangeKind, ImageFiles, StoredFile};
 use crate::layers::Layer;
 use crate::logs::{LineSplitter, LogLine};
 use crate::model::{Container, ContainerState};
@@ -264,6 +264,33 @@ impl Engine {
         let docker = self.docker.clone().with_timeout(EXPORT_TIMEOUT);
         let export = docker.export_image(image, None::<ExportImageOptions>);
         unpack(export, read, files::read).await
+    }
+
+    /// The files in a container, running or not, and how they differ from its
+    /// image. What's in its volumes isn't among them. The engine has to export
+    /// the whole container for this. `read` counts the bytes so far. Dropping
+    /// the future stops the export.
+    pub async fn container_files(
+        &self,
+        container: &str,
+        read: &AtomicU64,
+    ) -> Result<Vec<StoredFile>> {
+        let docker = self.docker.clone().with_timeout(EXPORT_TIMEOUT);
+        let changes = docker.container_changes(container).await?;
+        let changes = changes.unwrap_or_default().into_iter().map(|change| {
+            let kind = match change.kind {
+                ChangeType::_0 => FileChangeKind::Changed,
+                ChangeType::_1 => FileChangeKind::Added,
+                ChangeType::_2 => FileChangeKind::Deleted,
+            };
+            (change.path, kind)
+        });
+        let changes = changes.collect();
+        let export = docker.export_container(container);
+        unpack(export, read, |export| {
+            files::read_container(export, changes)
+        })
+        .await
     }
 
     /// Downloads an image. Yields everything known so far whenever there's

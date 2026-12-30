@@ -1,5 +1,5 @@
-//! The files of an image or a volume. An image has two tabs that show them in
-//! different ways.
+//! The files of an image, a container or a volume. An image has two tabs that
+//! show them in different ways.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,7 +34,7 @@ enum State {
 pub struct Files {
     /// What each step of an image changed, and `None` for those that can't.
     pub steps: Vec<Option<FileTree>>,
-    /// What a container finds.
+    /// What's there now.
     pub all: FileTree,
 }
 
@@ -42,6 +42,8 @@ pub struct Files {
 #[derive(Clone, Debug)]
 pub enum Owner {
     Image(String),
+    /// By id.
+    Container(String),
     Volume(String),
 }
 
@@ -49,17 +51,19 @@ impl Owner {
     fn word(&self) -> &'static str {
         match self {
             Self::Image(_) => "image",
+            Self::Container(_) => "container",
             Self::Volume(_) => "volume",
         }
     }
 
     async fn files(&self, engine: &Engine, read: &AtomicU64) -> tomis_engine::Result<Files> {
-        let ImageFiles { steps, all } = match self {
-            Self::Image(name) => engine.image_files(name, read).await?,
-            Self::Volume(name) => ImageFiles {
-                steps: Vec::new(),
-                all: engine.volume_files(name, read).await?,
-            },
+        let (steps, all) = match self {
+            Self::Image(name) => {
+                let ImageFiles { steps, all } = engine.image_files(name, read).await?;
+                (steps, all)
+            }
+            Self::Container(id) => (Vec::new(), engine.container_files(id, read).await?),
+            Self::Volume(name) => (Vec::new(), engine.volume_files(name, read).await?),
         };
         let steps = steps.into_iter().map(|step| step.map(FileTree::of_changes));
         Ok(Files {
@@ -84,9 +88,8 @@ impl Contents {
         }
     }
 
-    /// Whether containers change them, so they can be different the next time.
-    pub fn can_change(&self) -> bool {
-        matches!(self.owner, Owner::Volume(_))
+    pub fn owner(&self) -> &Owner {
+        &self.owner
     }
 
     pub fn files(&self) -> Option<&Files> {
@@ -148,11 +151,15 @@ pub fn offer(contents: &Entity<Contents>, id: impl Into<ElementId>, cx: &App) ->
             .on_click(move |_, _, cx| contents.update(cx, act))
     };
     let word = contents.read(cx).owner.word();
+    let limit = match contents.read(cx).owner {
+        Owner::Container(_) => " without its volumes",
+        _ => "",
+    };
     match &contents.read(cx).state {
         State::Unread => {
             row.child(button("Show files", Contents::read))
                 .child(div().text_color(muted).child(format!(
-                    "This reads the whole {word}, which can take a while."
+                    "This reads the whole {word}{limit}, which can take a while."
                 )))
         }
         State::Reading { read, .. } => {

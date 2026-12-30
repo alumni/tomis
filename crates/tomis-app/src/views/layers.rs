@@ -10,11 +10,11 @@ use gpui_kit::{
     AnyElement, App, Context, Div, Entity, ListAlignment, ListState, Render, Role, SharedString,
     Subscription, Task, TestSupportExt as _, Window, div, list, px,
 };
-use tomis_engine::{Engine, FileChangeKind, Layer};
+use tomis_engine::{Engine, Layer};
 
 use super::contents::{self, Contents};
 use super::facts;
-use super::file_tree::{self, FileTree, Line, chevron, color, describe, difference, number, size};
+use super::file_tree::{self, FileTree, Line, chevron, difference, number, size};
 use crate::{format, runtime};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,20 +202,8 @@ impl LayersView {
             Some(Err(problem)) => return row.text_color(cx.theme().danger).child(problem),
             Some(Ok(steps)) => steps,
         };
-        let counts = steps[step].as_ref().map(|tree| tree.counts);
-        let counts = KINDS
-            .into_iter()
-            .zip(counts.unwrap_or_default())
-            .filter(|(_, count)| *count > 0);
-        let counts: Vec<_> = counts
-            .map(|(kind, count)| {
-                let (mark, word) = describe(kind);
-                h_flex()
-                    .gap_1()
-                    .child(div().text_color(color(kind, cx)).child(mark))
-                    .child(format!("{count} {word}"))
-            })
-            .collect();
+        let tree = steps[step].as_ref();
+        let counts = tree.map_or_else(Vec::new, |tree| file_tree::counts(tree, cx));
         if counts.is_empty() {
             row.text_color(cx.theme().muted_foreground)
                 .child("It changed no files.")
@@ -247,12 +235,6 @@ impl LayersView {
             .into_any_element()
     }
 }
-
-const KINDS: [FileChangeKind; 3] = [
-    FileChangeKind::Added,
-    FileChangeKind::Changed,
-    FileChangeKind::Deleted,
-];
 
 /// Whether it's worth offering to look. A command can also delete files, or
 /// add empty ones, and then it has no size.

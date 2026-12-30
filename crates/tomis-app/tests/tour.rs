@@ -1036,6 +1036,15 @@ fn containers() {
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("67\n68\n69\n70\n71"));
     });
+
+    // The shell wrote a file there.
+    tour.click_label("Files");
+    tour.click_label("Show files");
+    tour.click_label("tmp, changed");
+    tour.wait_for_label("size, added");
+    tour.pause();
+    tour.save("container-files");
+    tour.click_label("Terminal");
     tour.cx
         .update(|cx| tomis::theme::apply(ThemeMode::Dark, cx));
     tour.step();

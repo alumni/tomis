@@ -20,7 +20,9 @@ use tomis_engine::{ContainerAction, ContainerDetails, Engine};
 
 use super::container_actions;
 use super::containers::{state_mark, state_text};
+use super::contents::{Contents, Owner};
 use super::facts;
+use super::files::FilesView;
 use super::logs::LogView;
 use super::shell::Shell;
 use super::stats::StatsView;
@@ -41,15 +43,17 @@ pub enum Tab {
     Overview,
     Logs,
     Terminal,
+    Files,
     Stats,
     Inspect,
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Overview,
         Self::Logs,
         Self::Terminal,
+        Self::Files,
         Self::Stats,
         Self::Inspect,
     ];
@@ -59,6 +63,7 @@ impl Tab {
             Self::Overview => "Overview",
             Self::Logs => "Logs",
             Self::Terminal => "Terminal",
+            Self::Files => "Files",
             Self::Stats => "Stats",
             Self::Inspect => "Inspect",
         }
@@ -78,6 +83,7 @@ pub struct ContainerPanel {
     json: Entity<EditorState>,
     logs: Option<Entity<LogView>>,
     shell: Option<Entity<Shell>>,
+    files: Option<Entity<FilesView>>,
     stats: Option<Entity<StatsView>>,
     _loading: Task<()>,
     _store: Subscription,
@@ -105,6 +111,7 @@ impl ContainerPanel {
             json,
             logs: None,
             shell: None,
+            files: None,
             stats: None,
             _loading: Task::ready(()),
         };
@@ -171,6 +178,12 @@ impl ContainerPanel {
                 let id = self.container.id.clone();
                 let running = self.container.state.is_running();
                 self.logs = Some(cx.new(|cx| LogView::new(engine, id, running, window, cx)));
+            }
+            Tab::Files if self.files.is_none() => {
+                let owner = Owner::Container(self.container.id.clone());
+                let engine = Some(self.engine.clone());
+                let contents = cx.new(|_| Contents::new(engine, owner));
+                self.files = Some(cx.new(|cx| FilesView::new(contents, cx)));
             }
             Tab::Stats if self.stats.is_none() => {
                 let engine = self.engine.clone();
@@ -413,6 +426,10 @@ impl ContainerPanel {
                 .children(self.logs.clone())
                 .into_any_element(),
             Tab::Terminal => self.terminal(cx),
+            Tab::Files => div()
+                .size_full()
+                .children(self.files.clone())
+                .into_any_element(),
             Tab::Stats => div()
                 .size_full()
                 .children(self.stats.clone())

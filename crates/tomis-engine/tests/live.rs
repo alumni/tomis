@@ -11,7 +11,7 @@ use tomis_engine::model::ContainerState;
 use tomis_engine::pods::PodState;
 use tomis_engine::resources::Volume;
 use tomis_engine::{
-    Change, ContainerAction, EngineKind, Error, FileChangeKind, ImageFiles, Target,
+    Change, ContainerAction, EngineKind, Error, FileChangeKind, ImageFiles, StoredFile, Target,
 };
 use tomis_testing::Sandbox;
 
@@ -546,6 +546,53 @@ fn layers_tell_which_files_they_changed() {
             .block_on(engine.image_files(missing, &AtomicU64::new(0)))
             .is_err()
     );
+}
+
+#[test]
+#[ignore = "needs a container engine"]
+fn a_container_tells_its_files_and_what_it_changed() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    let read = |container: &str| {
+        let read = AtomicU64::new(0);
+        let files = sandbox.block_on(engine.container_files(container, &read));
+        assert!(read.into_inner() > 0);
+        files.expect("read the files")
+    };
+    let check = |files: &[StoredFile]| {
+        let find = |path: &str| {
+            let file = files.iter().find(|file| file.path == path);
+            file.map(|file| (file.size, file.change))
+        };
+        assert_eq!(find("made/file"), Some((6, Some(FileChangeKind::Added))));
+        assert_eq!(find("etc/group"), Some((0, Some(FileChangeKind::Deleted))));
+        let passwd = find("etc/passwd").expect("it's still there");
+        assert_eq!(passwd.1, Some(FileChangeKind::Changed));
+        let etc = find("etc").expect("it's still there");
+        assert_eq!(etc.1, Some(FileChangeKind::Changed));
+        assert_eq!(find("bin").expect("every image has it").1, None);
+    };
+
+    let script = "mkdir /made; echo hello > /made/file; echo >> /etc/passwd; rm /etc/group; \
+                  exec sleep 600";
+    let running = sandbox.run_script("running", script, None);
+    std::thread::sleep(Duration::from_millis(500));
+    check(&read(&running));
+    sandbox
+        .block_on(engine.run_action(&running, ContainerAction::Stop))
+        .expect("stop");
+    check(&read(&running));
+
+    let new = read(&sandbox.create("new", &["true"], None));
+    assert!(new.iter().any(|file| file.path == "bin/sh"));
+    assert!(
+        new.iter()
+            .all(|file| file.change != Some(FileChangeKind::Deleted))
+    );
+
+    let count = AtomicU64::new(0);
+    let missing = engine.container_files("tomis-test-nothing", &count);
+    assert!(sandbox.block_on(missing).is_err());
 }
 
 #[test]

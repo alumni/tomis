@@ -9,7 +9,7 @@ on Linux, Windows and macOS.
 </picture>
 
 - **Containers:** create, start, stop, pause and remove them, and see their
-  logs, settings, a terminal and charts of what they use.
+  logs, settings, files, a terminal and charts of what they use.
 - **Images, volumes and networks:** list and remove them, pull images, and see
   the files of volumes and images, and the layers those of an image came from.
 - **Compose:** see the projects that exist, and bring one up or down from its
