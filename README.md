@@ -53,6 +53,30 @@ developer, so macOS refuses to open it the first time. After that:
 1. Open **System Settings > Privacy & Security**.
 2. Scroll down to the message about Tomis and choose **Open Anyway**.
 
+## Settings
+
+Tomis reads `settings.json` when it starts, and changes it when you change
+something in the app. It can have comments and trailing commas, and Tomis keeps
+them. It's in:
+
+- **Linux:** `~/.config/tomis`, or `$XDG_CONFIG_HOME/tomis` if that's set
+- **Windows:** `%APPDATA%\Tomis`
+- **macOS:** `~/Library/Application Support/Tomis`
+
+There's no file until something has changed. These are the usual settings:
+
+```jsonc
+{
+  "sidebar": {
+    "collapsed": false,
+    // When it's collapsed. The other one is "small".
+    "icon_size": "normal",
+    // When it's expanded, from 150 to 360.
+    "width": 200
+  }
+}
+```
+
 ## Building
 
 Tomis needs the Rust version in `rust-toolchain.toml`, which `rustup` installs

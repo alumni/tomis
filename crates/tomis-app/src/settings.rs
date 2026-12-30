@@ -1,0 +1,314 @@
+//! What the app remembers, in a file that people can edit as well.
+
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+
+use jsonc_parser::ParseOptions;
+use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// JSON with comments and trailing commas, and nothing else that editors would
+/// complain about.
+const FORMAT: ParseOptions = ParseOptions {
+    allow_comments: true,
+    allow_trailing_commas: true,
+    allow_loose_object_property_names: false,
+    allow_missing_commas: false,
+    allow_single_quoted_strings: false,
+    allow_hexadecimal_numbers: false,
+    allow_unary_plus_numbers: false,
+    allow_bare_decimal_point_numbers: false,
+    allow_non_finite_numbers: false,
+    allow_extended_string_escapes: false,
+};
+
+/// Anything the file doesn't mention is as usual.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub sidebar: SidebarSettings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarSettings {
+    /// Whether it shows only icons.
+    pub collapsed: bool,
+    /// How big they are then. Next to names they're always normal.
+    pub icon_size: IconSize,
+    /// How wide it is when it's expanded, in pixels.
+    pub width: u16,
+}
+
+impl Default for SidebarSettings {
+    fn default() -> Self {
+        Self {
+            collapsed: false,
+            icon_size: IconSize::Normal,
+            width: 200,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IconSize {
+    Small,
+    Normal,
+}
+
+/// Where the settings are. Problems with it are described for the user.
+pub struct SettingsFile {
+    /// `None` if the system has no place for it.
+    path: Option<PathBuf>,
+}
+
+impl SettingsFile {
+    /// Where the system keeps the settings of its apps.
+    pub fn usual() -> Self {
+        let folder = if cfg!(any(windows, target_os = "macos")) {
+            crate::APP_NAME
+        } else {
+            crate::APP_ID
+        };
+        Self {
+            path: dirs::config_dir().map(|config| config.join(folder).join("settings.json")),
+        }
+    }
+
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: Some(path.into()),
+        }
+    }
+
+    /// The usual settings if there's no file.
+    pub(crate) fn load(&self) -> Result<Settings, String> {
+        let Some(path) = &self.path else {
+            return Ok(Settings::default());
+        };
+        let text = read(path).map_err(|error| describe(path, error))?;
+        // There's no value at all in a file that's empty.
+        jsonc_parser::parse_to_serde_value::<Option<Settings>>(&text, &FORMAT)
+            .map(Option::unwrap_or_default)
+            .map_err(|error| describe(path, error))
+    }
+
+    /// Changes only what's different, so that comments and settings of other
+    /// versions stay. A file that isn't JSON is left alone.
+    pub(crate) fn save(&self, settings: &Settings) -> Result<(), String> {
+        let path = self
+            .path
+            .as_ref()
+            .ok_or("There's no folder for settings on this system.")?;
+        let before = read(path).map_err(|error| describe(path, error))?;
+        let document =
+            CstRootNode::parse(&before, &FORMAT).map_err(|error| describe(path, error))?;
+        let Ok(Value::Object(settings)) = serde_json::to_value(settings) else {
+            unreachable!("settings can be written as JSON");
+        };
+        merge(&document.object_value_or_set(), settings);
+        let after = document.to_string();
+        if after == before {
+            return Ok(());
+        }
+        write(path, &after).map_err(|error| describe(path, error))
+    }
+}
+
+fn describe(path: &Path, problem: impl std::fmt::Display) -> String {
+    format!("{}: {problem}", path.display())
+}
+
+fn read(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        result => result,
+    }
+}
+
+/// Never leaves half a file behind.
+fn write(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    // It may be a link to a file that's kept with others.
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let new = path.with_extension(format!("{}.tmp", std::process::id()));
+    let result = fs::write(&new, text).and_then(|()| fs::rename(&new, &path));
+    if result.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    result
+}
+
+fn merge(old: &CstObject, new: Map<String, Value>) {
+    for (name, new) in new {
+        match (old.get(&name), new) {
+            (_, Value::Object(new)) => merge(&old.object_value_or_set(&name), new),
+            (Some(old), new) if old.to_serde_value().as_ref() == Some(&new) => {}
+            (Some(old), new) => old.set_value(input(new)),
+            (None, new) => {
+                old.append(&name, input(new));
+            }
+        }
+    }
+}
+
+fn input(value: Value) -> CstInputValue {
+    match value {
+        Value::Null => CstInputValue::Null,
+        Value::Bool(value) => CstInputValue::Bool(value),
+        Value::Number(value) => CstInputValue::Number(value.to_string()),
+        Value::String(value) => CstInputValue::String(value),
+        Value::Array(values) => CstInputValue::Array(values.into_iter().map(input).collect()),
+        Value::Object(values) => {
+            let values = values.into_iter();
+            CstInputValue::Object(values.map(|(name, value)| (name, input(value))).collect())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COLLAPSED: Settings = Settings {
+        sidebar: SidebarSettings {
+            collapsed: true,
+            icon_size: IconSize::Small,
+            width: 240,
+        },
+    };
+
+    fn file(text: &str) -> (tempfile::TempDir, PathBuf, SettingsFile) {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let path = folder.path().join("settings.json");
+        fs::write(&path, text).expect("write");
+        let file = SettingsFile::at(&path);
+        (folder, path, file)
+    }
+
+    #[test]
+    fn a_missing_file_is_made_with_its_folder() {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let path = folder.path().join("tomis").join("settings.json");
+        let file = SettingsFile::at(&path);
+        assert_eq!(file.load(), Ok(Settings::default()));
+        assert!(!path.exists());
+
+        file.save(&COLLAPSED).expect("save");
+        assert_eq!(file.load(), Ok(COLLAPSED));
+        assert_eq!(
+            fs::read_to_string(&path).expect("read"),
+            r#"{
+  "sidebar": {
+    "collapsed": true,
+    "icon_size": "small",
+    "width": 240
+  }
+}
+"#
+        );
+        let files = fs::read_dir(folder.path().join("tomis")).expect("list");
+        assert_eq!(files.count(), 1, "nothing else may stay behind");
+    }
+
+    #[test]
+    fn what_is_missing_is_as_usual() {
+        let (_folder, _, file) = file(r#"{ "sidebar": { "width": 300 } }"#);
+        let settings = file.load().expect("load");
+        assert_eq!(settings.sidebar.width, 300);
+        assert!(!settings.sidebar.collapsed);
+        assert_eq!(settings.sidebar.icon_size, IconSize::Normal);
+    }
+
+    #[test]
+    fn saving_keeps_what_others_wrote() {
+        let text = r#"// Mine
+{
+    "later": 1, /* not yet */
+    "sidebar": {
+        // Wide
+        "width": 300, // pixels
+        "other": [1, 2,], // last
+    },
+}
+"#;
+        let (_folder, path, file) = file(text);
+        assert_eq!(file.load().expect("load").sidebar.width, 300);
+        file.save(&COLLAPSED).expect("save");
+        assert_eq!(
+            fs::read_to_string(&path).expect("read"),
+            r#"// Mine
+{
+    "later": 1, /* not yet */
+    "sidebar": {
+        // Wide
+        "width": 240, // pixels
+        "other": [1, 2,], // last
+        "collapsed": true,
+        "icon_size": "small",
+    },
+}
+"#
+        );
+        assert_eq!(file.load(), Ok(COLLAPSED));
+    }
+
+    #[test]
+    fn a_broken_file_is_left_alone() {
+        for text in [
+            r#"{ "sidebar": { "width": 300 }"#,
+            "{ sidebar: {} }",
+            "{ 'sidebar': {} }",
+        ] {
+            let (_folder, path, file) = file(text);
+            assert!(file.load().is_err(), "{text}");
+            assert!(file.save(&COLLAPSED).is_err(), "{text}");
+            assert_eq!(fs::read_to_string(&path).expect("read"), text);
+        }
+    }
+
+    #[test]
+    fn a_file_without_settings_is_as_usual() {
+        for text in ["", "\n", "// Nothing yet\n", "{}", "\u{feff}{}"] {
+            let (_folder, path, file) = file(text);
+            assert_eq!(file.load(), Ok(Settings::default()), "{text:?}");
+            file.save(&COLLAPSED).expect("save");
+            let saved = fs::read_to_string(&path).expect("read");
+            assert!(
+                saved.contains(text.trim_matches(['{', '}', '\n'])),
+                "{saved}"
+            );
+            assert_eq!(file.load(), Ok(COLLAPSED), "{saved}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_value_is_reported_and_then_replaced() {
+        for text in [
+            r#"{ "sidebar": 5 }"#,
+            r#"{ "sidebar": { "width": "wide" } }"#,
+        ] {
+            let (_folder, _, file) = file(text);
+            assert!(file.load().is_err());
+            file.save(&COLLAPSED).expect("save");
+            assert_eq!(file.load(), Ok(COLLAPSED));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_stays_a_link() {
+        let (folder, path, _) = file("");
+        let link = folder.path().join("link.json");
+        std::os::unix::fs::symlink(&path, &link).expect("link");
+        let file = SettingsFile::at(&link);
+        file.save(&COLLAPSED).expect("save");
+        assert!(link.is_symlink());
+        assert_eq!(SettingsFile::at(&path).load(), Ok(COLLAPSED));
+    }
+}

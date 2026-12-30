@@ -19,5 +19,5 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true
 tomis-testing.workspace = true

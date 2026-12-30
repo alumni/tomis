@@ -23,6 +23,7 @@ use super::pods::PodsView;
 use super::projects::ProjectsView;
 use super::resources::{ResourceView, Used};
 use crate::assets::APP_ICON;
+use crate::settings::{IconSize, Settings, SettingsFile, SidebarSettings};
 use crate::stores::{Connection, EngineStore, Notice};
 
 /// Wide enough for the longest name, and never more than half the window.
@@ -41,7 +42,7 @@ const SMALL_ICONS_WIDTH: Pixels = px(40.);
 /// What's dragged to resize the sidebar. There's nothing to see.
 #[derive(Clone, Copy)]
 struct SidebarEdge {
-    width_before: Pixels,
+    before: SidebarSettings,
 }
 
 impl Render for SidebarEdge {
@@ -89,12 +90,10 @@ impl Section {
 pub struct Workspace {
     store: Entity<EngineStore>,
     section: Section,
-    /// Whether the sidebar shows only icons.
-    is_narrow: bool,
-    /// Whether they're small then. Next to names they never are.
-    has_small_icons: bool,
-    /// How wide it is otherwise, in whole pixels.
-    sidebar_width: Pixels,
+    settings: Settings,
+    settings_file: SettingsFile,
+    /// Saying it once is enough if they can't be saved.
+    has_failed_to_save: bool,
     containers: Entity<ContainersView>,
     images: Entity<ResourceView<Used<Image>>>,
     volumes: Entity<ResourceView<Used<Volume>>>,
@@ -106,7 +105,21 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(store: Entity<EngineStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<EngineStore>,
+        settings_file: SettingsFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let settings = settings_file.load().unwrap_or_else(|problem| {
+            // The window can't show anything yet.
+            cx.defer_in(window, move |_, window, cx| {
+                let notification = Notification::warning(problem)
+                    .title("Couldn't read the settings, so the usual ones are used");
+                window.push_notification(notification, cx);
+            });
+            Settings::default()
+        });
         let subscriptions = [
             cx.observe(&store, |this, store, cx| {
                 if !this.section.is_offered(store.read(cx)) {
@@ -135,9 +148,9 @@ impl Workspace {
         ];
         Self {
             section: Section::Containers,
-            is_narrow: false,
-            has_small_icons: false,
-            sidebar_width: px(200.),
+            settings,
+            settings_file,
+            has_failed_to_save: false,
             containers: cx.new(|cx| ContainersView::new(store.clone(), window, cx)),
             images: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
             volumes: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
@@ -147,6 +160,16 @@ impl Workspace {
             machines: cx.new(|cx| MachinesView::new(store.clone(), window, cx)),
             store,
             _subscriptions: subscriptions,
+        }
+    }
+
+    fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Err(problem) = self.settings_file.save(&self.settings) else {
+            return;
+        };
+        if !std::mem::replace(&mut self.has_failed_to_save, true) {
+            let notification = Notification::warning(problem).title("Couldn't save the settings");
+            window.push_notification(notification, cx);
         }
     }
 
@@ -233,7 +256,8 @@ impl Workspace {
     }
 
     fn sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (icon, label) = if self.is_narrow {
+        let is_collapsed = self.settings.sidebar.collapsed;
+        let (icon, label) = if is_collapsed {
             (IconName::PanelLeftOpen, "Expand the sidebar")
         } else {
             (IconName::PanelLeftClose, "Collapse the sidebar")
@@ -244,9 +268,11 @@ impl Workspace {
             .icon(icon)
             .tooltip(label)
             .accessibility_label(label)
-            .aria_expanded(!self.is_narrow)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.is_narrow = !this.is_narrow;
+            .aria_expanded(!is_collapsed)
+            .on_click(cx.listener(|this, _, window, cx| {
+                let sidebar = &mut this.settings.sidebar;
+                sidebar.collapsed = !sidebar.collapsed;
+                this.save_settings(window, cx);
                 cx.notify();
             }))
     }
@@ -264,10 +290,14 @@ impl Workspace {
         let sections: Vec<_> = sections
             .filter(|(section, ..)| section.is_offered(store))
             .collect();
-        let is_small = self.is_narrow && self.has_small_icons;
+        let settings = self.settings.sidebar;
+        let is_small = settings.collapsed && settings.icon_size == IconSize::Small;
+        let (least, most) = SIDEBAR_WIDTHS;
+        // The file can say anything.
+        let width = px(settings.width.into()).clamp(least, most);
         let icon_size = if is_small { px(16.) } else { px(20.) };
         // More would squeeze an icon when it's alone.
-        let padding = match (self.is_narrow, is_small) {
+        let padding = match (settings.collapsed, is_small) {
             (false, _) => px(8.),
             (true, false) => px(4.),
             (true, true) => px(3.),
@@ -275,10 +305,10 @@ impl Workspace {
         // The names become tooltips when only the icons are left.
         // It moves gradually to a new width unless its ID is new as well. That
         // suits the button, but would trail behind the mouse.
-        let id = ("sidebar", f32::from(self.sidebar_width) as usize);
+        let id = ("sidebar", f32::from(width) as usize);
         let sidebar = Sidebar::new(id)
-            .collapsed(self.is_narrow)
-            .w(self.sidebar_width)
+            .collapsed(settings.collapsed)
+            .w(width)
             .when(is_small, |this| this.max_w(SMALL_ICONS_WIDTH))
             .child(SidebarMenu::new().children(sections.into_iter().map(
                 |(section, label, icon)| {
@@ -294,9 +324,8 @@ impl Workspace {
                         }))
                 },
             )));
-        let edge = SidebarEdge {
-            width_before: self.sidebar_width,
-        };
+        let edge = SidebarEdge { before: settings };
+        let workspace = cx.weak_entity();
         div()
             .flex()
             .flex_none()
@@ -313,19 +342,39 @@ impl Workspace {
             .child(
                 resize_handle("resize-sidebar", Axis::Horizontal)
                     .inside(HandleEdge::Trailing)
-                    .on_drag(edge, |edge, _, _, cx| cx.new(|_| *edge)),
+                    .on_drag(edge, move |edge, _, window, cx| {
+                        let edge = cx.new(|_| *edge);
+                        let workspace = workspace.clone();
+                        // It's let go of when the drag ends, wherever that is.
+                        cx.observe_release_in(&edge, window, move |_, window, cx| {
+                            let _ = workspace.update(cx, |this, cx| this.save_settings(window, cx));
+                        })
+                        .detach();
+                        edge
+                    }),
             )
             .on_drag_move(
-                cx.listener(|this, drag: &DragMoveEvent<SidebarEdge>, _, cx| {
-                    let (least, most) = SIDEBAR_WIDTHS;
+                cx.listener(move |this, drag: &DragMoveEvent<SidebarEdge>, _, cx| {
                     let width = drag.event.position.x - drag.bounds.left();
-                    this.is_narrow = width < NAMES_FROM;
-                    this.has_small_icons = width < NORMAL_ICONS_FROM;
-                    this.sidebar_width = if this.is_narrow {
-                        // So that the button brings that back, not the least.
-                        drag.drag(cx).width_before
+                    // The button brings back what there was before, not what
+                    // the drag only passed on its way.
+                    let before = drag.drag(cx).before;
+                    this.settings.sidebar = if width < NAMES_FROM {
+                        SidebarSettings {
+                            collapsed: true,
+                            icon_size: if width < NORMAL_ICONS_FROM {
+                                IconSize::Small
+                            } else {
+                                IconSize::Normal
+                            },
+                            ..before
+                        }
                     } else {
-                        width.round().clamp(least, most)
+                        SidebarSettings {
+                            collapsed: false,
+                            width: f32::from(width.round().clamp(least, most)) as u16,
+                            ..before
+                        }
                     };
                     cx.notify();
                 }),

@@ -3,6 +3,7 @@
 mod assets;
 mod format;
 mod runtime;
+mod settings;
 mod stores;
 pub mod theme;
 mod views;
@@ -16,6 +17,7 @@ use gpui_kit::{
 use tomis_engine::Environment;
 
 pub use assets::Assets;
+pub use settings::SettingsFile;
 
 const APP_NAME: &str = "Tomis";
 /// Linux desktops find the window's icon through `tomis.desktop`, by this name.
@@ -33,7 +35,7 @@ pub fn run() {
             }
         })
         .detach();
-        open_window(Environment::current(), cx).detach_and_log_err(cx);
+        open_window(Environment::current(), SettingsFile::usual(), cx).detach_and_log_err(cx);
         cx.activate(true);
     });
 }
@@ -57,6 +59,7 @@ fn bind_keys(cx: &mut App) {
 
 pub fn open_window(
     environment: Environment,
+    settings: SettingsFile,
     cx: &mut App,
 ) -> Task<gpui_kit::Result<AnyWindowHandle>> {
     let options = WindowOptions {
@@ -77,7 +80,7 @@ pub fn open_window(
             .observe_window_appearance(|window, cx| theme::sync(window, cx))
             .detach();
         let store = cx.new(|cx| stores::EngineStore::new(environment, cx));
-        cx.new(|cx| views::Workspace::new(store, window, cx))
+        cx.new(|cx| views::Workspace::new(store, settings, window, cx))
     });
     cx.spawn(async move |_| Ok(opening.await?.0))
 }

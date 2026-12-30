@@ -1,9 +1,9 @@
 //! Uses the real UI on a real engine and saves what it looks like.
 //!
 //! `cargo test -p tomis --test tour` writes to `target/tour`. Add `-- ` and the
-//! name of a part to run only that: containers, stats, create, projects,
-//! pods, machines, resources or reconnect. The part called readme makes the
-//! pictures in `docs`.
+//! name of a part to run only that: containers, settings, stats, create,
+//! projects, pods, machines, resources or reconnect. The part called readme
+//! makes the pictures in `docs`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +13,7 @@ use futures::StreamExt as _;
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, HeadlessAppContext, MouseButton, Window};
+use tomis::SettingsFile;
 use tomis_engine::compose::{ComposeAction, Project, Source, Tools};
 use tomis_engine::{EngineKind, Environment, Target};
 use tomis_testing::Sandbox;
@@ -21,10 +22,21 @@ struct Tour {
     cx: HeadlessAppContext,
     window: AnyWindowHandle,
     output: PathBuf,
+    /// Removed with the tour.
+    settings_folder: Option<tempfile::TempDir>,
 }
 
 impl Tour {
+    /// Starts with the usual settings, whatever the user's own are.
     fn start(environment: Environment) -> Self {
+        let folder = tempfile::tempdir().expect("create a folder");
+        let settings = SettingsFile::at(folder.path().join("settings.json"));
+        let mut tour = Self::start_with(environment, settings);
+        tour.settings_folder = Some(folder);
+        tour
+    }
+
+    fn start_with(environment: Environment, settings: SettingsFile) -> Self {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
             Arc::new(tomis::Assets),
@@ -32,14 +44,19 @@ impl Tour {
         );
         cx.allow_parking();
         cx.update(tomis::init);
-        let opening = cx.update(|cx| tomis::open_window(environment, cx));
+        let opening = cx.update(|cx| tomis::open_window(environment, settings, cx));
         let window = cx
             .foreground_executor()
             .block_test(opening)
             .expect("open the window");
         let output = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("../tour");
         std::fs::create_dir_all(&output).expect("create the output folder");
-        Self { cx, window, output }
+        Self {
+            cx,
+            window,
+            output,
+            settings_folder: None,
+        }
     }
 
     /// Lets real time pass for the engine and the app alike.
@@ -380,6 +397,7 @@ fn main() {
         ["without-engine"] => without_engine(),
         ["pull", image] => pull(image),
         ["containers"] => containers(),
+        ["settings"] => settings(),
         ["stats"] => stats(),
         ["create"] => create(),
         ["projects"] => projects(),
@@ -394,6 +412,7 @@ fn main() {
         ["reconnect"] => reconnect(),
         [] => {
             containers();
+            settings();
             stats();
             create();
             projects();
@@ -727,33 +746,96 @@ fn with_fake_podman(folder: &Path) {
     );
 }
 
+fn sidebar_width(tour: &mut Tour) -> gpui_kit::Pixels {
+    tour.update(|window, _| {
+        window.find_all_by_label("Containers")[0]
+            .bounds()
+            .size
+            .width
+    })
+}
+
+/// Goes to each of these places in turn, counted from where the edge was.
+fn drag_sidebar(tour: &mut Tour, places: &[f32]) {
+    let from = tour.update(|window, cx| {
+        let from = window.find("resize-sidebar").bounds().center();
+        window.pointer_down(from, MouseButton::Left, cx);
+        from
+    });
+    let mut to = from;
+    // The first move only starts it.
+    for place in [&[5.], places].concat() {
+        to = from + gpui_kit::point(gpui_kit::px(place), gpui_kit::px(0.));
+        tour.update(|window, cx| window.pointer_move(to, Some(MouseButton::Left), cx));
+        tour.step();
+    }
+    tour.update(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
+    tour.pause();
+}
+
+/// Starts the app again to see whether the sidebar is as it was left.
+fn settings() {
+    let folder = tempfile::tempdir().expect("create a folder");
+    // Its folder doesn't exist at first either.
+    let path = folder.path().join("tomis").join("settings.json");
+    let start = || {
+        let mut tour = Tour::start_with(Environment::current(), SettingsFile::at(&path));
+        tour.wait_for_label("Containers");
+        tour.pause();
+        tour
+    };
+    let saved = || std::fs::read_to_string(&path).expect("read the settings");
+
+    let mut tour = start();
+    let usual = sidebar_width(&mut tour);
+    assert!(!path.exists(), "nothing has changed yet");
+    tour.click("toggle-sidebar");
+    tour.pause();
+    let normal = sidebar_width(&mut tour);
+    assert!(saved().contains("\"collapsed\": true"), "{}", saved());
+    drag_sidebar(&mut tour, &[-20.]);
+    let small = sidebar_width(&mut tour);
+    assert!(small < normal);
+    assert!(saved().contains("\"icon_size\": \"small\""), "{}", saved());
+
+    // On its way out the icons are normal for a moment, which doesn't count.
+    drag_sidebar(&mut tour, &[20., 220.]);
+    let wide = sidebar_width(&mut tour);
+    assert!(wide > usual);
+    let expanded = saved();
+    assert!(expanded.contains("\"collapsed\": false"), "{expanded}");
+    assert!(expanded.contains("\"icon_size\": \"small\""), "{expanded}");
+    drop(tour);
+
+    let mut tour = start();
+    assert_eq!(sidebar_width(&mut tour), wide);
+    for expected in [small, wide, small] {
+        tour.click("toggle-sidebar");
+        tour.pause();
+        assert_eq!(sidebar_width(&mut tour), expected);
+    }
+    drop(tour);
+
+    let mut tour = start();
+    assert_eq!(sidebar_width(&mut tour), small);
+    drop(tour);
+
+    // A mistake in the file is reported, and the file left alone.
+    std::fs::write(&path, "{ \"sidebar\": \n").expect("write the settings");
+    let mut tour = start();
+    assert_eq!(sidebar_width(&mut tour), usual);
+    tour.save("settings-unreadable");
+    tour.click("toggle-sidebar");
+    tour.pause();
+    assert_eq!(sidebar_width(&mut tour), normal);
+    tour.save("settings-not-saved");
+    assert_eq!(saved(), "{ \"sidebar\": \n");
+}
+
 /// Resizes the sidebar and leaves only its icons, with its edge and its button.
 fn sidebar(tour: &mut Tour) {
-    let width = |tour: &mut Tour| {
-        tour.update(|window, _| {
-            window.find_all_by_label("Containers")[0]
-                .bounds()
-                .size
-                .width
-        })
-    };
-    // Goes to each of these places in turn, counted from where the edge was.
-    let drag = |tour: &mut Tour, places: &[f32]| {
-        let from = tour.update(|window, cx| {
-            let from = window.find("resize-sidebar").bounds().center();
-            window.pointer_down(from, MouseButton::Left, cx);
-            from
-        });
-        let mut to = from;
-        // The first move only starts it.
-        for place in [&[5.], places].concat() {
-            to = from + gpui_kit::point(gpui_kit::px(place), gpui_kit::px(0.));
-            tour.update(|window, cx| window.pointer_move(to, Some(MouseButton::Left), cx));
-            tour.step();
-        }
-        tour.update(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
-        tour.pause();
-    };
+    let width = sidebar_width;
+    let drag = drag_sidebar;
     let first = width(tour);
     drag(tour, &[1000.]);
     let widest = width(tour);
