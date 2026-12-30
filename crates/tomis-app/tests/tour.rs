@@ -881,6 +881,15 @@ fn sidebar(tour: &mut Tour) {
         tour.pause();
         assert_eq!(width(tour), expected);
     }
+    // So does a double click on the edge, but not a single one.
+    for expected in [wide, small] {
+        tour.click("resize-sidebar");
+        tour.pause();
+        assert_ne!(width(tour), expected);
+        tour.update(|window, cx| window.double_click("resize-sidebar", cx));
+        tour.pause();
+        assert_eq!(width(tour), expected);
+    }
     // The same way back.
     drag(tour, &[20.]);
     assert_eq!(width(tour), narrow);

@@ -7,8 +7,8 @@ use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::sidebar::{COLLAPSED_WIDTH, Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Side, Sizable as _, StyledExt as _, TitleBar, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Icon, InteractiveElementExt as _, Side, Sizable as _, StyledExt as _,
+    TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -325,6 +325,13 @@ impl Workspace {
             .child(title)
     }
 
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sidebar = &mut self.settings.sidebar;
+        sidebar.collapsed = !sidebar.collapsed;
+        self.save_settings(window, cx);
+        cx.notify();
+    }
+
     fn sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let is_collapsed = self.settings.sidebar.collapsed;
         let (icon, label) = if is_collapsed {
@@ -339,12 +346,7 @@ impl Workspace {
             .tooltip(label)
             .accessibility_label(label)
             .aria_expanded(!is_collapsed)
-            .on_click(cx.listener(|this, _, window, cx| {
-                let sidebar = &mut this.settings.sidebar;
-                sidebar.collapsed = !sidebar.collapsed;
-                this.save_settings(window, cx);
-                cx.notify();
-            }))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -412,6 +414,9 @@ impl Workspace {
             .child(
                 resize_handle("resize-sidebar", Axis::Horizontal)
                     .inside(HandleEdge::Trailing)
+                    .on_double_click(
+                        cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)),
+                    )
                     .on_drag(edge, move |edge, _, window, cx| {
                         let edge = cx.new(|_| *edge);
                         let workspace = workspace.clone();
