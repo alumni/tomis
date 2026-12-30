@@ -3,13 +3,15 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::sidebar::{COLLAPSED_WIDTH, Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, Render, SharedString, Subscription, Window, div, px, relative,
+    AnyElement, Axis, Context, DragMoveEvent, Empty, Entity, Pixels, Render, SharedString,
+    Subscription, Window, div, px, relative,
 };
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Advice, Engine, EngineKind, machine};
@@ -20,6 +22,31 @@ use super::pods::PodsView;
 use super::projects::ProjectsView;
 use super::resources::{ResourceView, Used};
 use crate::stores::{Connection, EngineStore, Notice};
+
+/// Wide enough for the longest name, and never more than half the window.
+const SIDEBAR_WIDTHS: (Pixels, Pixels) = (px(150.), px(360.));
+
+/// Dragged to less than this, the sidebar shows only its icons. It's halfway
+/// between them and the least width.
+const NAMES_FROM: Pixels = px(100.);
+
+/// Dragged to less than this, the icons get small as well.
+const NORMAL_ICONS_FROM: Pixels = px(42.);
+
+/// How wide the sidebar is with nothing but small icons.
+const SMALL_ICONS_WIDTH: Pixels = px(40.);
+
+/// What's dragged to resize the sidebar. There's nothing to see.
+#[derive(Clone, Copy)]
+struct SidebarEdge {
+    width_before: Pixels,
+}
+
+impl Render for SidebarEdge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -60,6 +87,12 @@ impl Section {
 pub struct Workspace {
     store: Entity<EngineStore>,
     section: Section,
+    /// Whether the sidebar shows only icons.
+    is_narrow: bool,
+    /// Whether they're small then. Next to names they never are.
+    has_small_icons: bool,
+    /// How wide it is otherwise, in whole pixels.
+    sidebar_width: Pixels,
     containers: Entity<ContainersView>,
     images: Entity<ResourceView<Used<Image>>>,
     volumes: Entity<ResourceView<Used<Volume>>>,
@@ -100,6 +133,9 @@ impl Workspace {
         ];
         Self {
             section: Section::Containers,
+            is_narrow: false,
+            has_small_icons: false,
+            sidebar_width: px(200.),
             containers: cx.new(|cx| ContainersView::new(store.clone(), window, cx)),
             images: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
             volumes: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
@@ -210,13 +246,34 @@ impl Workspace {
         let sections: Vec<_> = sections
             .filter(|(section, ..)| section.is_offered(store))
             .collect();
-        Sidebar::new("sidebar")
-            .collapsible(false)
-            .w(px(200.))
+        let (icon, label) = if self.is_narrow {
+            (IconName::PanelLeftOpen, "Expand the sidebar")
+        } else {
+            (IconName::PanelLeftClose, "Collapse the sidebar")
+        };
+        let is_small = self.is_narrow && self.has_small_icons;
+        let icon_size = if is_small { px(16.) } else { px(20.) };
+        // More would squeeze an icon when it's alone.
+        let padding = match (self.is_narrow, is_small) {
+            (false, _) => px(8.),
+            (true, false) => px(4.),
+            (true, true) => px(3.),
+        };
+        // The names become tooltips when only the icons are left.
+        // It moves gradually to a new width unless its ID is new as well. That
+        // suits the button, but would trail behind the mouse.
+        let id = ("sidebar", f32::from(self.sidebar_width) as usize);
+        let sidebar = Sidebar::new(id)
+            .collapsed(self.is_narrow)
+            .w(self.sidebar_width)
+            .when(is_small, |this| this.max_w(SMALL_ICONS_WIDTH))
             .child(SidebarMenu::new().children(sections.into_iter().map(
                 |(section, label, icon)| {
                     SidebarMenuItem::new(label)
-                        .icon(icon)
+                        .icon(Icon::new(icon).size(icon_size))
+                        .text_xs()
+                        .px(padding)
+                        .py(if is_small { px(4.) } else { px(6.) })
                         .active(self.section == section)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.section = section;
@@ -224,6 +281,57 @@ impl Workspace {
                         }))
                 },
             )))
+            .footer(
+                Button::new("toggle-sidebar")
+                    // As its icon, it couldn't be as big as those above it.
+                    .child(Icon::new(icon).size(icon_size))
+                    .px(padding)
+                    .when(self.is_narrow, |button| button.w_full())
+                    .tooltip(label)
+                    .accessibility_label(label)
+                    .aria_expanded(!self.is_narrow)
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.is_narrow = !this.is_narrow;
+                        cx.notify();
+                    })),
+            );
+        let edge = SidebarEdge {
+            width_before: self.sidebar_width,
+        };
+        div()
+            .flex()
+            .flex_none()
+            .relative()
+            .child(
+                div()
+                    .flex_none()
+                    // The library keeps room for icons of the normal size.
+                    .when(is_small, |this| {
+                        this.mr(SMALL_ICONS_WIDTH - COLLAPSED_WIDTH)
+                    })
+                    .child(sidebar),
+            )
+            .child(
+                resize_handle("resize-sidebar", Axis::Horizontal)
+                    .inside(HandleEdge::Trailing)
+                    .on_drag(edge, |edge, _, _, cx| cx.new(|_| *edge)),
+            )
+            .on_drag_move(
+                cx.listener(|this, drag: &DragMoveEvent<SidebarEdge>, _, cx| {
+                    let (least, most) = SIDEBAR_WIDTHS;
+                    let width = drag.event.position.x - drag.bounds.left();
+                    this.is_narrow = width < NAMES_FROM;
+                    this.has_small_icons = width < NORMAL_ICONS_FROM;
+                    this.sidebar_width = if this.is_narrow {
+                        // So that the button brings that back, not the least.
+                        drag.drag(cx).width_before
+                    } else {
+                        width.round().clamp(least, most)
+                    };
+                    cx.notify();
+                }),
+            )
     }
 
     fn content(&self) -> AnyElement {

@@ -728,6 +728,83 @@ fn with_fake_podman(folder: &Path) {
     );
 }
 
+/// Resizes the sidebar and leaves only its icons, with its edge and its button.
+fn sidebar(tour: &mut Tour) {
+    let width = |tour: &mut Tour| {
+        tour.update(|window, _| {
+            window.find_all_by_label("Containers")[0]
+                .bounds()
+                .size
+                .width
+        })
+    };
+    // Goes to each of these places in turn, counted from where the edge was.
+    let drag = |tour: &mut Tour, places: &[f32]| {
+        let from = tour.update(|window, cx| {
+            let from = window.find("resize-sidebar").bounds().center();
+            window.pointer_down(from, MouseButton::Left, cx);
+            from
+        });
+        let mut to = from;
+        // The first move only starts it.
+        for place in [&[5.], places].concat() {
+            to = from + gpui_kit::point(gpui_kit::px(place), gpui_kit::px(0.));
+            tour.update(|window, cx| window.pointer_move(to, Some(MouseButton::Left), cx));
+            tour.step();
+        }
+        tour.update(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
+        tour.pause();
+    };
+    let first = width(tour);
+    drag(tour, &[1000.]);
+    let widest = width(tour);
+    assert!(widest > first);
+    tour.save("sidebar-wide");
+    drag(tour, &[-230.]);
+    let least = width(tour);
+    assert!(least < first && least > first / 2.);
+    tour.save("sidebar-least");
+    drag(tour, &[60.]);
+    let wide = width(tour);
+    assert!(wide > least && wide < widest);
+
+    // Near the window's edge only the icons are left, and then they get small.
+    drag(tour, &[-140.]);
+    let narrow = width(tour);
+    assert!(narrow < least / 2.);
+    tour.save("sidebar-icons");
+    drag(tour, &[-20.]);
+    let small = width(tour);
+    assert!(small < narrow);
+    tour.save("sidebar-small-icons");
+    // The button brings back what there was.
+    for expected in [wide, small] {
+        tour.click("toggle-sidebar");
+        tour.pause();
+        assert_eq!(width(tour), expected);
+    }
+    // The same way back.
+    drag(tour, &[20.]);
+    assert_eq!(width(tour), narrow);
+    drag(tour, &[70.]);
+    assert_eq!(width(tour), least);
+    // It can change its mind.
+    drag(tour, &[-1000., 0.]);
+    assert!((width(tour) - least).abs() < gpui_kit::px(5.));
+
+    tour.click("toggle-sidebar");
+    tour.pause();
+    assert_eq!(width(tour), narrow);
+    tour.click_label("Images");
+    tour.wait_for("the images", |window, _| {
+        window.try_find("pull-image").is_some()
+    });
+    tour.click_label("Containers");
+    tour.click("toggle-sidebar");
+    tour.pause();
+    assert_eq!(width(tour), least);
+}
+
 fn containers() {
     let sandbox = Sandbox::new();
     let web = sandbox.run_script("web", LOGS, Some(80));
@@ -738,6 +815,7 @@ fn containers() {
     let mut tour = Tour::start(Environment::current());
     tour.wait_for_label(&web_name);
     tour.save("containers");
+    sidebar(&mut tour);
 
     // A container started while the app is open shows up by itself.
     sandbox.run("late", None);

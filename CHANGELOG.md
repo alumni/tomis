@@ -3,6 +3,10 @@
 Each release's notes on GitHub are its section here. Every point stays on one
 line, because GitHub would show the line breaks.
 
+## Unreleased
+
+- The sidebar can be resized with the mouse, and collapsed to its icons.
+
 ## 0.1.0 - 2026-12-30
 
 The first release of Tomis, a native desktop app for managing containers with Docker and Podman on Linux, Windows and macOS.
