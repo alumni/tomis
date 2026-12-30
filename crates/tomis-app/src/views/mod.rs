@@ -1,10 +1,16 @@
+mod actions;
 mod container_actions;
 mod container_panel;
 mod containers;
 mod create;
 mod facts;
+mod group;
 mod list;
 mod logs;
+mod machines;
+mod output;
+mod pods;
+mod projects;
 mod pulls;
 mod resources;
 mod shell;

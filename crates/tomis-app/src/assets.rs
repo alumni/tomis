@@ -8,7 +8,8 @@ use gpui_kit::{AssetSource, Result, SharedString};
 gpui_kit::assets::icon_assets!(
     Extra,
     [
-        Box, Container, Download, HardDrive, Network, Plus, Trash, X, Zap
+        ArrowDown, ArrowUp, Box, Boxes, Container, Download, FolderOpen, HardDrive, Layers, ListX,
+        Network, Plus, Server, Trash, X, Zap
     ]
 );
 

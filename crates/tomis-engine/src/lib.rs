@@ -2,12 +2,15 @@
 
 pub mod advice;
 pub mod client;
+pub mod compose;
 pub mod create;
 pub mod details;
 pub mod discovery;
+pub mod libpod;
 pub mod logs;
 pub mod machine;
 pub mod model;
+pub mod pods;
 mod process;
 pub mod pull;
 pub mod resources;

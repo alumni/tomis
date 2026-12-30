@@ -85,7 +85,7 @@ impl Row for Container {
         vec![
             &self.id,
             self.state.label(),
-            self.compose_project.as_deref().unwrap_or_default(),
+            self.compose.as_ref().map_or("", |compose| &compose.project),
         ]
     }
 
@@ -172,7 +172,7 @@ impl ContainersView {
                 this.reload(window, cx)
             }),
             cx.subscribe(&store, |this, _, notice, _| {
-                if let Notice::Created(id) = notice {
+                if let Notice::Show(id) = notice {
                     this.awaited = Some(id.clone());
                 }
             }),

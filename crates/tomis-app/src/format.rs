@@ -70,6 +70,12 @@ pub fn size(bytes: u64) -> String {
     format!("{value:.decimals$} {unit}")
 }
 
+/// In the units machines are made with, where 4g means 4 times 1024³ bytes.
+pub fn gibibytes(bytes: u64) -> String {
+    let amount = bytes as f64 / f64::from(1 << 30);
+    format!("{} GiB", (amount * 10.).round() / 10.)
+}
+
 pub fn now() -> i64 {
     Timestamp::now().as_second()
 }
@@ -79,6 +85,12 @@ mod tests {
     use jiff::tz::Offset;
 
     use super::*;
+
+    #[test]
+    fn machine_sizes_read_as_they_were_typed() {
+        assert_eq!(super::gibibytes(4 << 30), "4 GiB");
+        assert_eq!(super::gibibytes(1536 << 20), "1.5 GiB");
+    }
 
     #[test]
     fn times_are_shown_on_the_local_clock() {

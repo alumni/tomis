@@ -10,27 +10,49 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Render, SharedString, Subscription, Window, div, px};
 use tomis_engine::resources::{Image, Network, Volume};
-use tomis_engine::{Advice, Engine};
+use tomis_engine::{Advice, Engine, EngineKind, machine};
 
 use super::containers::ContainersView;
+use super::machines::MachinesView;
+use super::pods::PodsView;
+use super::projects::ProjectsView;
 use super::resources::{ResourceView, Used};
 use crate::stores::{Connection, EngineStore, Notice};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Containers,
+    Projects,
+    Pods,
     Images,
     Volumes,
     Networks,
+    Machines,
 }
 
 impl Section {
-    const ALL: [(Self, &'static str, IconName); 4] = [
+    const ALL: [(Self, &'static str, IconName); 7] = [
         (Self::Containers, "Containers", IconName::Container),
+        (Self::Projects, "Projects", IconName::Layers),
+        (Self::Pods, "Pods", IconName::Boxes),
         (Self::Images, "Images", IconName::Box),
         (Self::Volumes, "Volumes", IconName::HardDrive),
         (Self::Networks, "Networks", IconName::Network),
+        (Self::Machines, "Machines", IconName::Server),
     ];
+
+    /// Whether there can be anything in it.
+    fn is_offered(self, store: &EngineStore) -> bool {
+        match self {
+            Self::Pods => store
+                .current()
+                .is_some_and(|engine| engine.info().kind == EngineKind::Podman),
+            Self::Machines => store
+                .machines()
+                .is_some_and(|machines| machine::NEEDED || !machines.is_empty()),
+            _ => true,
+        }
+    }
 }
 
 pub struct Workspace {
@@ -40,16 +62,24 @@ pub struct Workspace {
     images: Entity<ResourceView<Used<Image>>>,
     volumes: Entity<ResourceView<Used<Volume>>>,
     networks: Entity<ResourceView<Used<Network>>>,
+    projects: Entity<ProjectsView>,
+    pods: Entity<PodsView>,
+    machines: Entity<MachinesView>,
     _subscriptions: [Subscription; 2],
 }
 
 impl Workspace {
     pub fn new(store: Entity<EngineStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = [
-            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.observe(&store, |this, store, cx| {
+                if !this.section.is_offered(store.read(cx)) {
+                    this.section = Section::Containers;
+                }
+                cx.notify();
+            }),
             cx.subscribe_in(&store, window, |this, _, notice, window, cx| {
                 let notification = match notice {
-                    Notice::Created(_) => {
+                    Notice::Show(_) => {
                         // The list selects it as soon as it's there.
                         this.section = Section::Containers;
                         cx.notify();
@@ -72,6 +102,9 @@ impl Workspace {
             images: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
             volumes: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
             networks: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
+            projects: cx.new(|cx| ProjectsView::new(store.clone(), window, cx)),
+            pods: cx.new(|cx| PodsView::new(store.clone(), window, cx)),
+            machines: cx.new(|cx| MachinesView::new(store.clone(), window, cx)),
             store,
             _subscriptions: subscriptions,
         }
@@ -159,12 +192,17 @@ impl Workspace {
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let store = self.store.read(cx);
+        let sections = Section::ALL.into_iter();
+        let sections: Vec<_> = sections
+            .filter(|(section, ..)| section.is_offered(store))
+            .collect();
         Sidebar::new("sidebar")
             .collapsible(false)
             .w(px(200.))
             .header(self.engine_switcher(cx))
-            .child(
-                SidebarMenu::new().children(Section::ALL.map(|(section, label, icon)| {
+            .child(SidebarMenu::new().children(sections.into_iter().map(
+                |(section, label, icon)| {
                     SidebarMenuItem::new(label)
                         .icon(icon)
                         .active(self.section == section)
@@ -172,8 +210,8 @@ impl Workspace {
                             this.section = section;
                             cx.notify();
                         }))
-                })),
-            )
+                },
+            )))
     }
 
     fn content(&self) -> AnyElement {
@@ -182,6 +220,9 @@ impl Workspace {
             Section::Images => self.images.clone().into_any_element(),
             Section::Volumes => self.volumes.clone().into_any_element(),
             Section::Networks => self.networks.clone().into_any_element(),
+            Section::Projects => self.projects.clone().into_any_element(),
+            Section::Pods => self.pods.clone().into_any_element(),
+            Section::Machines => self.machines.clone().into_any_element(),
         }
     }
 }
@@ -257,7 +298,10 @@ impl Render for Workspace {
             _ => store.problem().cloned(),
         };
         let content = match connection {
-            Connection::Unavailable(advice) => unavailable(advice, cx),
+            // A machine may be just what's missing.
+            Connection::Unavailable(advice) if self.section != Section::Machines => {
+                unavailable(advice, cx)
+            }
             _ => self.content(),
         };
         h_flex()

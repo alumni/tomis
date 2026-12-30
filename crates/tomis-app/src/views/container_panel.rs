@@ -345,8 +345,8 @@ impl ContainerPanel {
                 list = list.item(label, value.clone(), 1);
             }
         }
-        if let Some(project) = &self.container.compose_project {
-            list = list.item("Project", project.clone(), 1);
+        if let Some(compose) = &self.container.compose {
+            list = list.item("Project", compose.project.clone(), 1);
         }
         let mounts = details.mounts.iter().map(|mount| {
             let access = if mount.read_only { " (read-only)" } else { "" };

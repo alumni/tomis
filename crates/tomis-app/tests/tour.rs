@@ -1,17 +1,18 @@
 //! Uses the real UI on a real engine and saves what it looks like.
 //!
 //! `cargo test -p tomis --test tour` writes to `target/tour`. Add `-- ` and the
-//! name of a part to run only that: containers, stats, create, resources or
-//! reconnect.
+//! name of a part to run only that: containers, stats, create, projects,
+//! pods, machines, resources or reconnect.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, HeadlessAppContext, MouseButton, Window};
-use tomis_engine::Environment;
+use tomis_engine::compose::{Project, Source, Tools};
+use tomis_engine::{EngineKind, Environment, Target};
 use tomis_testing::Sandbox;
 
 struct Tour {
@@ -324,7 +325,7 @@ fn resources() {
     } else {
         tour.click("cancel");
         tour.pause();
-        let target = tomis_engine::Target::Volume(volume);
+        let target = Target::Volume(volume);
         let kept = sandbox.block_on(sandbox.engine().details(&target));
         assert!(kept.is_ok(), "cancelling must not remove anything");
     }
@@ -370,6 +371,12 @@ fn main() {
         ["containers"] => containers(),
         ["stats"] => stats(),
         ["create"] => create(),
+        ["projects"] => projects(),
+        ["pods"] => pods(),
+        #[cfg(unix)]
+        ["machines"] => machines(),
+        #[cfg(unix)]
+        ["with-fake-podman", folder] => with_fake_podman(Path::new(folder)),
         ["resources"] => resources(),
         #[cfg(unix)]
         ["reconnect"] => reconnect(),
@@ -377,6 +384,10 @@ fn main() {
             containers();
             stats();
             create();
+            projects();
+            pods();
+            #[cfg(unix)]
+            machines();
             resources();
             #[cfg(unix)]
             reconnect();
@@ -478,6 +489,161 @@ fn create() {
     assert!(containers.iter().any(|container| container.name == name
         && container.state.is_running()
         && container.volumes == [volume.as_str()]));
+}
+
+/// Opens a Compose file, starts what it describes and takes it down again.
+fn projects() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    let file = sandbox.compose_file("shop");
+    let source = Source::open(&file).expect("open the file");
+    let name = source.likely_name();
+    let tools = sandbox.block_on(Tools::find(engine.info().kind));
+    let can_start = tools.problem(Some(&source)).is_none();
+    let containers = || {
+        let containers = sandbox.block_on(engine.containers()).expect("list");
+        let ours = |project: &Project| project.name == name;
+        let project = Project::list(&containers).into_iter().find(ours);
+        project.map_or(0, |project| project.containers.len())
+    };
+
+    let mut tour = Tour::start(Environment::current());
+    tour.click_label("Projects");
+    tour.click("open-project");
+    tour.pause();
+    tour.retype("/nowhere/compose.yaml");
+    tour.click("ok");
+    tour.pause();
+    tour.save("project-open");
+    tour.click("compose-file");
+    tour.retype(&file.display().to_string());
+    tour.click("ok");
+    tour.wait_for("the project's panel", |window, _| {
+        window.try_find("close-panel").is_some()
+    });
+    tour.pause();
+    tour.save("project-new");
+    if !can_start {
+        println!("no Compose tool, so the project can't be started");
+        return;
+    }
+    tour.click("project-up");
+    tour.wait_for("the project to run", |window, _| {
+        window.try_find("project-stop").is_some()
+            && window
+                .try_find("project-down")
+                .is_some_and(|button| button.disabled() != Some(true))
+    });
+    tour.pause();
+    tour.save("project-up");
+    assert_eq!(containers(), 1);
+    tour.click("project-down");
+    tour.pause();
+    tour.cx
+        .update(|cx| tomis::theme::apply(ThemeMode::Dark, cx));
+    tour.save("project-down");
+    tour.click("ok");
+    tour.pause();
+    tour.wait_for("the project to be down", |window, _| {
+        window
+            .try_find("project-forget")
+            .is_some_and(|button| button.disabled() != Some(true))
+    });
+    tour.save("project-gone");
+    assert_eq!(containers(), 0);
+    let volume = Target::Volume(format!("{name}_data"));
+    let kept = sandbox.block_on(engine.details(&volume));
+    assert!(kept.is_ok(), "the volume must stay unless it's ticked");
+}
+
+fn pods() {
+    let sandbox = Sandbox::new();
+    if sandbox.engine().info().kind != EngineKind::Podman {
+        println!("only Podman has pods");
+        return;
+    }
+    let pod = sandbox.pod("group");
+    let mut tour = Tour::start(Environment::current());
+    tour.click_label("Pods");
+    tour.click_label(&pod);
+    tour.pause();
+    tour.save("pod");
+    tour.click("pod-pause");
+    tour.click("pod-resume");
+    tour.click("pod-remove");
+    tour.pause();
+    tour.save("pod-remove");
+    tour.click("ok");
+    tour.wait_for("the pod to go", |window, _| {
+        window.find_all_by_label(&pod).is_empty()
+    });
+    let pods = sandbox.block_on(sandbox.engine().pods()).expect("list");
+    assert!(pods.iter().all(|other| other.name != pod));
+}
+
+/// Runs this program again where a script is found in place of Podman.
+#[cfg(unix)]
+fn machines() {
+    let folder = std::env::temp_dir().join(format!("tomis-test-podman-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("create a folder");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-podman.sh");
+    std::fs::copy(script, folder.join("podman")).expect("copy the script");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = [folder.clone()]
+        .into_iter()
+        .chain(std::env::split_paths(&path));
+    let status = std::process::Command::new(std::env::current_exe().expect("this program"))
+        .arg("with-fake-podman")
+        .arg(&folder)
+        .env("PATH", std::env::join_paths(path).expect("a path"))
+        .status()
+        .expect("run this program");
+    let _ = std::fs::remove_dir_all(&folder);
+    assert!(status.success(), "the machines part failed");
+}
+
+#[cfg(unix)]
+fn with_fake_podman(folder: &Path) {
+    let mut tour = Tour::start(Environment::current());
+    tour.click_label("Machines");
+    tour.click("new-machine");
+    tour.pause();
+    tour.retype("work");
+    tour.click("machine-cpus");
+    tour.retype("none");
+    tour.click("machine-memory");
+    tour.retype("4g");
+    tour.click("ok");
+    tour.pause();
+    tour.save("machine-new");
+    tour.click("machine-cpus");
+    tour.retype("4");
+    tour.click("ok");
+    tour.pause();
+    tour.click("machine-start");
+    tour.click("machine-stop");
+    tour.wait_for("the machine to stop", |window, _| {
+        window.try_find("machine-start").is_some()
+    });
+    tour.pause();
+    tour.save("machine");
+    tour.click("machine-remove");
+    tour.pause();
+    tour.save("machine-remove");
+    tour.click("ok");
+    tour.wait_for("the machine to go", |window, _| {
+        window.find_all_by_label("work").is_empty()
+    });
+    let commands = std::fs::read_to_string(folder.join("commands")).expect("read the commands");
+    assert_eq!(
+        commands.lines().collect::<Vec<_>>(),
+        [
+            "machine init --cpus 4 --memory 4096 work",
+            "machine start work",
+            "machine stop work",
+            "machine rm --force work",
+        ]
+    );
 }
 
 fn containers() {

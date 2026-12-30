@@ -228,7 +228,7 @@ fn image(text: &str) -> Checked<String> {
 }
 
 /// The rule engines have for the names of containers and volumes.
-fn is_name(text: &str) -> bool {
+pub(crate) fn is_name(text: &str) -> bool {
     text.starts_with(|c: char| c.is_ascii_alphanumeric())
         && text
             .chars()
@@ -316,7 +316,7 @@ fn target(text: &str) -> Checked<String> {
 }
 
 /// Units are what `docker run --memory` makes of them: powers of 1024.
-fn memory(text: &str) -> Checked<u64> {
+pub(crate) fn memory(text: &str) -> Checked<u64> {
     const PROBLEM: &str = "An amount with a unit, such as 512m or 2g";
     let text = text.to_ascii_lowercase();
     let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());

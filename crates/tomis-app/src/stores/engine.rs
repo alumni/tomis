@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::time::Duration;
 
@@ -7,13 +7,17 @@ use futures::future::OptionFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 use tomis_engine::client::Created;
+use tomis_engine::compose::{Project, Tools};
+use tomis_engine::machine::{self, Machine};
 use tomis_engine::model::Container;
+use tomis_engine::pods::Pod;
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{
     Advice, Change, ContainerAction, Engine, Environment, Error, Probe, ProbeFailure, PullProgress,
     Target, advice, discover,
 };
 
+use super::jobs::Job;
 use crate::runtime;
 
 /// Starting one container causes a burst of events; refresh once per burst.
@@ -22,6 +26,7 @@ const SETTLE: Duration = Duration::from_millis(150);
 /// catches changes the engine doesn't report.
 const REFRESH: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(3);
+const MACHINES_REFRESH: Duration = Duration::from_secs(15);
 
 const EVERYTHING: [Change; 4] = [
     Change::Containers,
@@ -43,8 +48,8 @@ pub enum Connection {
 /// How something the user asked for turned out.
 pub enum Notice {
     Done(SharedString),
-    /// A container the user asked for is there, by its id.
-    Created(String),
+    /// The user wants to see a container, by its id.
+    Show(String),
     /// It worked, but not entirely.
     Warning {
         title: SharedString,
@@ -62,6 +67,7 @@ struct Lists {
     images: Vec<Image>,
     volumes: Vec<Volume>,
     networks: Vec<Network>,
+    pods: Vec<Pod>,
 }
 
 /// The lists that were asked for.
@@ -70,22 +76,26 @@ struct Loaded {
     images: Option<tomis_engine::Result<Vec<Image>>>,
     volumes: Option<tomis_engine::Result<Vec<Volume>>>,
     networks: Option<tomis_engine::Result<Vec<Network>>>,
+    pods: Option<tomis_engine::Result<Vec<Pod>>>,
 }
 
 impl Loaded {
     async fn load(engine: Engine, wanted: HashSet<Change>) -> Self {
         let want = |change| wanted.contains(&change).then_some(());
-        let (containers, images, volumes, networks) = futures::join!(
+        let (containers, images, volumes, networks, pods) = futures::join!(
             OptionFuture::from(want(Change::Containers).map(|()| engine.containers())),
             OptionFuture::from(want(Change::Images).map(|()| engine.images())),
             OptionFuture::from(want(Change::Volumes).map(|()| engine.volumes())),
             OptionFuture::from(want(Change::Networks).map(|()| engine.networks())),
+            // Nothing happens to a pod without happening to its containers.
+            OptionFuture::from(want(Change::Containers).map(|()| engine.pods())),
         );
         Self {
             containers,
             images,
             volumes,
             networks,
+            pods,
         }
     }
 }
@@ -114,9 +124,18 @@ pub struct EngineStore {
     busy: HashSet<String>,
     pulls: Vec<Pull>,
     pulls_started: usize,
+    /// The Compose tools for the engine in use, once they're known.
+    pub(super) tools: Option<Tools>,
+    /// Projects that stay listed without containers.
+    pub(super) opened: Vec<Project>,
+    /// The latest on each thing, by key.
+    pub(super) jobs: HashMap<String, Job>,
+    pub(super) machines: Option<Vec<Machine>>,
     refresh: mpsc::UnboundedSender<()>,
     _search: Task<()>,
     _sync: Task<()>,
+    _tools: Task<()>,
+    _machines: Task<()>,
 }
 
 impl EventEmitter<Notice> for EngineStore {}
@@ -134,11 +153,18 @@ impl EngineStore {
             busy: HashSet::new(),
             pulls: Vec::new(),
             pulls_started: 0,
+            tools: None,
+            opened: Vec::new(),
+            jobs: HashMap::new(),
+            machines: None,
             refresh: mpsc::unbounded().0,
             _search: Task::ready(()),
             _sync: Task::ready(()),
+            _tools: Task::ready(()),
+            _machines: Task::ready(()),
         };
         store.search(cx);
+        store.follow_machines(cx);
         store
     }
 
@@ -198,6 +224,22 @@ impl EngineStore {
         self.loaded = false;
         self.problem = None;
         self.busy.clear();
+        // Projects belong to the engine they were used with.
+        self.opened.clear();
+        // Work goes on; dropping it would leave things half done.
+        self.jobs
+            .retain(|key, job| key.starts_with("machine:") || job.is_running());
+        self.tools = None;
+        let kind = engine.info().kind;
+        let looking = runtime::spawn(cx, async move { Tools::find(kind).await });
+        self._tools = cx.spawn(async move |this, cx| {
+            let tools = looking.await;
+            this.update(cx, |this, cx| {
+                this.tools = Some(tools);
+                cx.notify();
+            })
+            .ok();
+        });
         let (refresh, mut refreshes) = mpsc::unbounded();
         self.refresh = refresh;
         cx.notify();
@@ -228,6 +270,30 @@ impl EngineStore {
                     }
                     current = Some(engine);
                 }
+            }
+        });
+    }
+
+    /// Keeps the list of machines current, wherever there can be any.
+    pub(super) fn follow_machines(&mut self, cx: &mut Context<Self>) {
+        self._machines = cx.spawn(async move |this, cx| {
+            loop {
+                let listed = cx.update(|cx| runtime::spawn(cx, machine::list())).await;
+                let goes_on = this.update(cx, |this, cx| {
+                    // A failure keeps what was known. It's often brief.
+                    if let Ok(machines) = listed
+                        && this.machines != machines
+                    {
+                        this.machines = machines;
+                        cx.notify();
+                    }
+                    let has_some = this.machines.as_ref().is_some_and(|all| !all.is_empty());
+                    machine::NEEDED || has_some
+                });
+                if !matches!(goes_on, Ok(true)) {
+                    return;
+                }
+                cx.background_executor().timer(MACHINES_REFRESH).await;
             }
         });
     }
@@ -305,6 +371,7 @@ impl EngineStore {
             &mut changed,
             &mut check,
         );
+        replace(&mut lists.pods, loaded.pods, &mut changed, &mut check);
         if !connected {
             return false;
         }
@@ -317,7 +384,7 @@ impl EngineStore {
     }
 
     /// Loads everything again soon, without waiting for the engine's word.
-    fn refresh(&self) {
+    pub(super) fn refresh(&self) {
         // Fails only without an engine, when there's nothing to load.
         let _ = self.refresh.unbounded_send(());
     }
@@ -340,6 +407,60 @@ impl EngineStore {
         });
     }
 
+    /// Does the same to several containers at once.
+    pub fn run_on_all(
+        &mut self,
+        containers: &[Container],
+        action: ContainerAction,
+        cx: &mut Context<Self>,
+    ) {
+        let containers: Vec<_> = containers
+            .iter()
+            .filter(|container| action.applies_to(container.state))
+            .map(|container| (container.id.clone(), container.name.clone()))
+            .collect();
+        let keys = containers.iter().map(|(id, _)| id.clone()).collect();
+        self.work(keys, cx, move |engine| async move {
+            let results = containers.iter().map(|(id, name)| {
+                let engine = &engine;
+                async move {
+                    let result = engine.run_action(id, action).await;
+                    result.map_err(|error| format!("{name}: {error}"))
+                }
+            });
+            let results = futures::future::join_all(results).await;
+            let failures: Vec<_> = results.into_iter().filter_map(Result::err).collect();
+            if failures.is_empty() {
+                return Ok(());
+            }
+            let verb = action.label().to_lowercase();
+            Err((format!("Couldn't {verb} everything"), failures.join("\n")))
+        });
+    }
+
+    pub fn run_pod_action(&mut self, pod: &Pod, action: ContainerAction, cx: &mut Context<Self>) {
+        let title = format!("Couldn't {} {}", action.label().to_lowercase(), pod.name);
+        let id = pod.id.clone();
+        self.work(vec![id.clone()], cx, move |engine| async move {
+            let result = engine.run_pod_action(&id, action).await;
+            result.map_err(|error| (title, error.to_string()))
+        });
+    }
+
+    pub fn remove_pod(&mut self, pod: &Pod, cx: &mut Context<Self>) {
+        let title = format!("Couldn't remove {}", pod.name);
+        let id = pod.id.clone();
+        self.work(vec![id.clone()], cx, move |engine| async move {
+            let result = engine.remove_pod(&id).await;
+            result.map_err(|error| (title, error.to_string()))
+        });
+    }
+
+    pub fn show_container(&mut self, id: &str, cx: &mut Context<Self>) {
+        cx.emit(Notice::Show(id.to_owned()));
+        cx.notify();
+    }
+
     /// Tells everyone about a container that was just created.
     pub fn report_created(&mut self, created: Created, cx: &mut Context<Self>) {
         if !created.warnings.is_empty() {
@@ -348,7 +469,7 @@ impl EngineStore {
                 message: created.warnings.join("\n").into(),
             });
         }
-        cx.emit(Notice::Created(created.id));
+        cx.emit(Notice::Show(created.id));
         self.refresh();
     }
 
@@ -548,6 +669,10 @@ impl EngineStore {
 
     pub fn networks(&self) -> &[Network] {
         &self.lists.networks
+    }
+
+    pub fn pods(&self) -> &[Pod] {
+        &self.lists.pods
     }
 
     pub fn container(&self, id: &str) -> Option<&Container> {

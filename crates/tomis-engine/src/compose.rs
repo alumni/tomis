@@ -1,0 +1,524 @@
+//! Compose projects: groups of containers described by files. Existing ones
+//! are recognised by their containers' labels; the files are left to the
+//! Compose tools.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures::{Stream, StreamExt as _, future, stream};
+use tokio::process::Command;
+
+use crate::client::EngineKind;
+use crate::discovery::Endpoint;
+use crate::model::{COMPOSE_PROJECT_LABEL, Container};
+use crate::{Error, Result, process};
+
+const SERVICE_LABEL: &str = "com.docker.compose.service";
+const FOLDER_LABEL: &str = "com.docker.compose.project.working_dir";
+const FILES_LABEL: &str = "com.docker.compose.project.config_files";
+const ENV_FILES_LABEL: &str = "com.docker.compose.project.environment_file";
+/// Only podman-compose sets this one.
+const PODMAN_COMPOSE_LABEL: &str = "io.podman.compose.project";
+
+const VERSION_LIMIT: Duration = Duration::from_secs(20);
+
+/// What a container's labels say about the project it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Membership {
+    pub project: String,
+    pub service: String,
+    /// `None` when the labels don't name any files.
+    pub source: Option<Source>,
+}
+
+/// Where a project comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub folder: PathBuf,
+    /// Later ones add to earlier ones. Never empty.
+    pub files: Vec<PathBuf>,
+    pub env_files: Vec<PathBuf>,
+    /// The tool that started it. The others wouldn't find its containers.
+    pub started_with: Option<ToolKind>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToolKind {
+    DockerCompose,
+    PodmanCompose,
+}
+
+impl ToolKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DockerCompose => "Docker Compose",
+            Self::PodmanCompose => "podman-compose",
+        }
+    }
+}
+
+impl Membership {
+    pub(crate) fn from_labels(labels: &HashMap<String, String>) -> Option<Self> {
+        let get = |label| labels.get(label).filter(|value| !value.is_empty());
+        Some(Self {
+            project: get(COMPOSE_PROJECT_LABEL)?.clone(),
+            service: get(SERVICE_LABEL).cloned().unwrap_or_default(),
+            source: get(FOLDER_LABEL)
+                .zip(get(FILES_LABEL))
+                .map(|(folder, files)| {
+                    let folder = PathBuf::from(folder);
+                    // podman-compose names them relative to the folder.
+                    let list =
+                        |paths: &str| paths.split(',').map(|path| folder.join(path)).collect();
+                    Source {
+                        files: list(files),
+                        env_files: get(ENV_FILES_LABEL)
+                            .map(|files| list(files))
+                            .unwrap_or_default(),
+                        started_with: Some(if get(PODMAN_COMPOSE_LABEL).is_some() {
+                            ToolKind::PodmanCompose
+                        } else {
+                            ToolKind::DockerCompose
+                        }),
+                        folder,
+                    }
+                }),
+        })
+    }
+}
+
+impl Source {
+    /// A project that the user points at.
+    pub fn open(file: &Path) -> Result<Self> {
+        let missing = || Error::Tool(format!("There's no file {}", file.display()));
+        let file = std::path::absolute(file).map_err(|_| missing())?;
+        if !file.is_file() {
+            return Err(missing());
+        }
+        Ok(Self {
+            folder: file.parent().map(Path::to_owned).unwrap_or_default(),
+            files: vec![file],
+            env_files: Vec::new(),
+            started_with: None,
+        })
+    }
+
+    /// What the Compose tools will most likely call the project. Only they
+    /// know for sure.
+    pub fn likely_name(&self) -> String {
+        let named = self.files.iter().rev().find_map(|file| {
+            let text = std::fs::read_to_string(file).ok()?;
+            let line = text.lines().find_map(|line| line.strip_prefix("name:"))?;
+            let line = line.split(" #").next().unwrap_or_default();
+            let name = line.trim().trim_matches(['"', '\'']);
+            // It may refer to variables.
+            (!name.is_empty() && !name.contains('$')).then(|| name.to_owned())
+        });
+        named.unwrap_or_else(|| {
+            let folder = self.folder.file_name().unwrap_or_default();
+            let name = folder.to_string_lossy().to_lowercase();
+            let is_allowed = |c: &char| c.is_ascii_alphanumeric() || "_-".contains(*c);
+            let name: String = name.chars().filter(is_allowed).collect();
+            name.trim_start_matches(['_', '-']).to_owned()
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    pub name: String,
+    pub source: Option<Source>,
+    /// By service, then by name.
+    pub containers: Vec<Container>,
+}
+
+impl Project {
+    /// The projects that have containers.
+    pub fn list(containers: &[Container]) -> Vec<Self> {
+        let mut projects: Vec<Self> = Vec::new();
+        for container in containers {
+            let Some(membership) = &container.compose else {
+                continue;
+            };
+            let project = match projects
+                .iter_mut()
+                .find(|project| project.name == membership.project)
+            {
+                Some(project) => project,
+                None => {
+                    projects.push(Self {
+                        name: membership.project.clone(),
+                        source: None,
+                        containers: Vec::new(),
+                    });
+                    projects.last_mut().expect("just added")
+                }
+            };
+            if project.source.is_none() {
+                project.source = membership.source.clone();
+            }
+            project.containers.push(container.clone());
+        }
+        for project in &mut projects {
+            project.containers.sort_by(|a, b| {
+                let service = |container: &Container| {
+                    let membership = container.compose.as_ref();
+                    membership.map(|membership| membership.service.clone())
+                };
+                (service(a), &a.name).cmp(&(service(b), &b.name))
+            });
+        }
+        projects.sort_by(|a, b| a.name.cmp(&b.name));
+        projects
+    }
+}
+
+/// Something only the Compose tools can do, as they need the files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComposeAction {
+    /// Creates and starts what's missing or changed.
+    Up,
+    /// Removes the project's containers and networks.
+    Down {
+        with_volumes: bool,
+    },
+    Pull,
+}
+
+/// The Compose tools on this machine that work with an engine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tools {
+    found: Vec<Tool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Tool {
+    kind: ToolKind,
+    program: PathBuf,
+    /// Docker Compose usually is a part of `docker`.
+    is_plugin: bool,
+}
+
+impl Tools {
+    pub async fn find(engine: EngineKind) -> Self {
+        let docker = async {
+            let plugin = check("docker", ToolKind::DockerCompose, true).await;
+            match plugin {
+                Some(tool) => Some(tool),
+                None => check("docker-compose", ToolKind::DockerCompose, false).await,
+            }
+        };
+        let podman = async {
+            if engine == EngineKind::Podman {
+                check("podman-compose", ToolKind::PodmanCompose, false).await
+            } else {
+                None
+            }
+        };
+        let (docker, podman) = future::join(docker, podman).await;
+        Self {
+            found: docker.into_iter().chain(podman).collect(),
+        }
+    }
+
+    /// The tool for a project, or why there is none.
+    fn pick(&self, source: &Source) -> std::result::Result<&Tool, String> {
+        let mut found = self.found.iter();
+        match source.started_with {
+            None => found
+                .next()
+                .ok_or_else(|| "This needs Docker Compose or podman-compose.".to_owned()),
+            Some(kind) => found.find(|tool| tool.kind == kind).ok_or_else(|| {
+                format!(
+                    "The project was started with {0}, and only {0} can manage it. It isn't \
+                     installed.",
+                    kind.label()
+                )
+            }),
+        }
+    }
+
+    /// Why a project's files can't be used, if so.
+    pub fn problem(&self, source: Option<&Source>) -> Option<String> {
+        match source {
+            None => Some("Its containers don't say which files they come from.".to_owned()),
+            Some(source) => self.pick(source).err(),
+        }
+    }
+
+    /// Runs an action and yields what the tool prints, line by line. Ends with
+    /// an error if it fails. Dropping it stops the tool.
+    pub fn run(
+        &self,
+        source: &Source,
+        project: Option<&str>,
+        action: ComposeAction,
+        endpoint: &Endpoint,
+    ) -> impl Stream<Item = Result<String>> + Send + use<> {
+        let missing = source.files.iter().find(|file| !file.is_file());
+        let command = if let Some(file) = missing {
+            Err(Error::Tool(format!(
+                "{} isn't there any more",
+                file.display()
+            )))
+        } else {
+            self.pick(source)
+                .map(|tool| tool.command(source, project, action, endpoint))
+                .map_err(Error::Tool)
+        };
+        match command {
+            Ok(command) => process::lines(command).boxed(),
+            Err(error) => stream::iter([Err(error)]).boxed(),
+        }
+    }
+}
+
+/// Finds a tool and makes sure it's what its name says: `docker` may well be
+/// Podman, which passes `compose` on to anything.
+async fn check(program: &str, kind: ToolKind, is_plugin: bool) -> Option<Tool> {
+    let program = process::find(program)?;
+    let arguments: &[&str] = if is_plugin {
+        &["compose", "version"]
+    } else {
+        &["version"]
+    };
+    let answer = process::output(&program, arguments, VERSION_LIMIT).await;
+    is_version_of(kind, &answer.ok()?).then_some(Tool {
+        kind,
+        program,
+        is_plugin,
+    })
+}
+
+fn is_version_of(kind: ToolKind, answer: &str) -> bool {
+    match kind {
+        // The first version, long abandoned, says "docker-compose version".
+        ToolKind::DockerCompose => answer.contains("Docker Compose version"),
+        ToolKind::PodmanCompose => answer.contains("podman-compose version"),
+    }
+}
+
+impl Tool {
+    fn command(
+        &self,
+        source: &Source,
+        project: Option<&str>,
+        action: ComposeAction,
+        endpoint: &Endpoint,
+    ) -> Command {
+        let mut command = process::command(&self.program);
+        command.current_dir(&source.folder).env("NO_COLOR", "1");
+        match self.kind {
+            ToolKind::DockerCompose => {
+                if self.is_plugin {
+                    command.arg("compose");
+                }
+                command
+                    .args(["--ansi", "never", "--progress", "plain"])
+                    .arg("--project-directory")
+                    .arg(&source.folder);
+            }
+            ToolKind::PodmanCompose => {
+                command.arg("--no-ansi");
+            }
+        }
+        for file in &source.files {
+            command.arg("--file").arg(file);
+        }
+        for file in &source.env_files {
+            command.arg("--env-file").arg(file);
+        }
+        if let Some(project) = project {
+            command.args(["--project-name", project]);
+        }
+        match action {
+            ComposeAction::Up => command.args(["up", "--detach"]),
+            ComposeAction::Down {
+                with_volumes: false,
+            } => command.arg("down"),
+            ComposeAction::Down { with_volumes: true } => command.args(["down", "--volumes"]),
+            ComposeAction::Pull => command.arg("pull"),
+        };
+        // Whatever the user's settings say, it must be this engine.
+        command
+            .env("DOCKER_HOST", endpoint.to_string())
+            .env_remove("DOCKER_CONTEXT")
+            .env("CONTAINER_HOST", endpoint.to_string())
+            .env_remove("CONTAINER_CONNECTION");
+        command
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(labels: &[(&str, &str)]) -> HashMap<String, String> {
+        labels
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn source() -> Source {
+        Source {
+            folder: "/srv/shop".into(),
+            files: vec!["/srv/shop/compose.yaml".into(), "/srv/extra.yaml".into()],
+            env_files: vec!["/srv/shop/.env".into()],
+            started_with: None,
+        }
+    }
+
+    fn tool(kind: ToolKind) -> Tool {
+        Tool {
+            kind,
+            program: "/usr/bin/tool".into(),
+            is_plugin: kind == ToolKind::DockerCompose,
+        }
+    }
+
+    fn arguments(command: &Command) -> String {
+        let arguments: Vec<_> = command.as_std().get_args().collect();
+        arguments.join(" ".as_ref()).to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn labels_lead_back_to_the_files() {
+        let membership = Membership::from_labels(&labels(&[
+            (COMPOSE_PROJECT_LABEL, "shop"),
+            (SERVICE_LABEL, "web"),
+            (FOLDER_LABEL, "/srv/shop"),
+            (FILES_LABEL, "/srv/shop/compose.yaml,/srv/extra.yaml"),
+            (ENV_FILES_LABEL, "/srv/shop/.env"),
+        ]))
+        .expect("a project");
+        assert_eq!(membership.project, "shop");
+        assert_eq!(membership.service, "web");
+        assert_eq!(
+            membership.source,
+            Some(Source {
+                started_with: Some(ToolKind::DockerCompose),
+                ..source()
+            })
+        );
+        let relative = Membership::from_labels(&labels(&[
+            (COMPOSE_PROJECT_LABEL, "shop"),
+            (PODMAN_COMPOSE_LABEL, "shop"),
+            (FOLDER_LABEL, "/srv/shop"),
+            (FILES_LABEL, "compose.yaml"),
+        ]));
+        let source = relative.and_then(|project| project.source).expect("files");
+        assert_eq!(source.files, [Path::new("/srv/shop/compose.yaml")]);
+        assert_eq!(source.started_with, Some(ToolKind::PodmanCompose));
+        assert_eq!(Membership::from_labels(&labels(&[("other", "x")])), None);
+    }
+
+    #[test]
+    fn commands_name_the_engine_and_the_files() {
+        let endpoint = Endpoint::Unix("/run/engine.sock".into());
+        let command = tool(ToolKind::DockerCompose).command(
+            &source(),
+            Some("shop"),
+            ComposeAction::Down {
+                with_volumes: false,
+            },
+            &endpoint,
+        );
+        assert_eq!(
+            arguments(&command),
+            "compose --ansi never --progress plain --project-directory /srv/shop \
+             --file /srv/shop/compose.yaml --file /srv/extra.yaml --env-file /srv/shop/.env \
+             --project-name shop down"
+        );
+        let environment: HashMap<_, _> = command.as_std().get_envs().collect();
+        for name in ["DOCKER_HOST", "CONTAINER_HOST"] {
+            let value = environment[std::ffi::OsStr::new(name)];
+            assert_eq!(value, Some("unix:///run/engine.sock".as_ref()), "{name}");
+        }
+        for name in ["DOCKER_CONTEXT", "CONTAINER_CONNECTION"] {
+            assert_eq!(environment[std::ffi::OsStr::new(name)], None, "{name}");
+        }
+        let command =
+            tool(ToolKind::PodmanCompose).command(&source(), None, ComposeAction::Up, &endpoint);
+        assert_eq!(
+            arguments(&command),
+            "--no-ansi --file /srv/shop/compose.yaml --file /srv/extra.yaml \
+             --env-file /srv/shop/.env up --detach"
+        );
+    }
+
+    #[test]
+    fn volumes_are_only_removed_when_asked_for() {
+        let endpoint = Endpoint::Unix("/run/engine.sock".into());
+        for kind in [ToolKind::DockerCompose, ToolKind::PodmanCompose] {
+            let down = |with_volumes| {
+                let action = ComposeAction::Down { with_volumes };
+                arguments(&tool(kind).command(&source(), None, action, &endpoint))
+            };
+            assert!(down(false).ends_with(" down"));
+            assert!(down(true).ends_with(" down --volumes"));
+        }
+    }
+
+    #[test]
+    fn a_project_stays_with_the_tool_that_started_it() {
+        let tools = Tools {
+            found: vec![tool(ToolKind::PodmanCompose)],
+        };
+        let started_with = |kind| Source {
+            started_with: kind,
+            ..source()
+        };
+        assert_eq!(tools.problem(Some(&started_with(None))), None);
+        let same = started_with(Some(ToolKind::PodmanCompose));
+        assert_eq!(tools.problem(Some(&same)), None);
+        let other = started_with(Some(ToolKind::DockerCompose));
+        let problem = tools.problem(Some(&other)).expect("a problem");
+        assert!(problem.contains("Docker Compose"), "{problem}");
+        assert!(tools.problem(None).is_some());
+        assert!(Tools::default().problem(Some(&source())).is_some());
+    }
+
+    #[test]
+    fn impostors_are_not_taken_for_the_real_tool() {
+        let shim = "podman version 6.2.1\npodman-compose version 1.6.0\n";
+        assert!(!is_version_of(ToolKind::DockerCompose, shim));
+        assert!(is_version_of(ToolKind::PodmanCompose, shim));
+        let real = "Docker Compose version v2.40.3\n";
+        assert!(is_version_of(ToolKind::DockerCompose, real));
+        let first = "docker-compose version 1.29.2, build unknown\n";
+        assert!(!is_version_of(ToolKind::DockerCompose, first));
+    }
+
+    #[test]
+    fn the_name_comes_from_the_file_or_the_folder() {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let folder = parent.path().join("My Shop.2");
+        std::fs::create_dir(&folder).expect("create the folder");
+        let file = folder.join("compose.yaml");
+        let name = |text: &str| {
+            std::fs::write(&file, text).expect("write");
+            Source::open(&file).expect("open").likely_name()
+        };
+        assert_eq!(name("services: {}\n"), "myshop2");
+        assert_eq!(name("name: \"store\" # ours\nservices: {}\n"), "store");
+        assert_eq!(name("name: ${NAME}\n"), "myshop2");
+        assert!(Source::open(&folder.join("missing.yaml")).is_err());
+    }
+
+    #[tokio::test]
+    async fn missing_files_are_reported() {
+        let tools = Tools {
+            found: vec![tool(ToolKind::DockerCompose)],
+        };
+        let endpoint = Endpoint::Unix("/run/engine.sock".into());
+        let output = tools.run(&source(), None, ComposeAction::Up, &endpoint);
+        let output: Vec<_> = output.collect().await;
+        let [Err(error)] = output.as_slice() else {
+            panic!("one error, not {output:?}");
+        };
+        assert!(error.to_string().contains("isn't there"), "{error}");
+    }
+}

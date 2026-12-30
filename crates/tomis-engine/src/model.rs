@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use crate::compose::Membership;
 use bollard::models::{ContainerSummary, ContainerSummaryStateEnum, PortSummary};
 
 pub const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
@@ -85,7 +86,7 @@ pub struct Container {
     pub status: String,
     pub ports: Vec<Port>,
     pub created: i64,
-    pub compose_project: Option<String>,
+    pub compose: Option<Membership>,
     pub image_id: String,
     pub volumes: Vec<String>,
     pub networks: Vec<String>,
@@ -142,9 +143,7 @@ impl From<ContainerSummary> for Container {
                     names
                 })
                 .unwrap_or_default(),
-            compose_project: summary
-                .labels
-                .and_then(|mut labels| labels.remove(COMPOSE_PROJECT_LABEL)),
+            compose: summary.labels.as_ref().and_then(Membership::from_labels),
             id,
         }
     }
@@ -195,7 +194,8 @@ mod tests {
         );
         assert_eq!(container.name, "web");
         assert_eq!(container.ports_label(), "5353→53/udp, 8080→80, 443");
-        assert_eq!(container.compose_project.as_deref(), Some("shop"));
+        let project = container.compose.as_ref().map(|compose| &*compose.project);
+        assert_eq!(project, Some("shop"));
         assert!(container.state.is_running());
     }
 

@@ -29,6 +29,11 @@ pub trait Row: Clone + PartialEq + 'static {
     const WIDEST: usize;
 
     fn all(store: &EngineStore) -> Vec<Self>;
+    /// Whether the list has arrived, so an empty one means there are none.
+    fn is_loaded(store: &EngineStore) -> bool {
+        store.is_loaded()
+    }
+
     /// The same for as long as the thing exists.
     fn key(&self) -> String;
     fn text(&self, column: usize) -> SharedString;
@@ -168,7 +173,7 @@ impl<R: Row> TableDelegate for Table<R> {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let what = R::TITLE.to_lowercase();
-        let text = if !self.store.read(cx).is_loaded() {
+        let text = if !R::is_loaded(self.store.read(cx)) {
             "Loading…".to_owned()
         } else if self.filter.is_empty() {
             format!("No {what} yet")

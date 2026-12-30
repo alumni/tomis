@@ -4,9 +4,12 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use tokio::io::AsyncWriteExt as _;
+use tomis_engine::compose::{ComposeAction, Project, Source, Tools};
 use tomis_engine::create::{Draft, MountDraft, PortDraft, Restart};
 use tomis_engine::model::ContainerState;
-use tomis_engine::{Change, ContainerAction, Error, Target};
+use tomis_engine::pods::PodState;
+use tomis_engine::resources::Volume;
+use tomis_engine::{Change, ContainerAction, EngineKind, Error, Target};
 use tomis_testing::Sandbox;
 
 #[test]
@@ -459,4 +462,93 @@ fn missing_images_are_noticed() {
     };
     assert!(has(&image));
     assert!(!has("localhost/tomis-test-nothing:1"));
+}
+
+#[test]
+#[ignore = "needs a container engine"]
+fn pods_are_listed_controlled_and_removed() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    if engine.info().kind == EngineKind::Docker {
+        assert!(sandbox.block_on(engine.pods()).expect("list").is_empty());
+        return;
+    }
+    let name = sandbox.pod("group");
+    let find = || {
+        let pods = sandbox.block_on(engine.pods()).expect("list the pods");
+        pods.into_iter().find(|pod| pod.name == name)
+    };
+    let pod = find().expect("the pod is listed");
+    assert_eq!(pod.state, PodState::Running);
+    let members: Vec<_> = pod.containers.iter().map(|member| &member.name).collect();
+    assert_eq!(members, [&sandbox.name("group-member")]);
+    for (action, state) in [
+        (ContainerAction::Pause, PodState::Paused),
+        (ContainerAction::Resume, PodState::Running),
+        (ContainerAction::Start, PodState::Running),
+        (ContainerAction::Kill, PodState::Stopped),
+    ] {
+        sandbox
+            .block_on(engine.run_pod_action(&pod.id, action))
+            .expect("run the action");
+        assert_eq!(find().map(|pod| pod.state), Some(state), "{action:?}");
+    }
+    sandbox
+        .block_on(engine.remove_pod(&pod.id))
+        .expect("remove the pod");
+    assert_eq!(find(), None);
+}
+
+#[test]
+#[ignore = "needs a container engine"]
+fn a_compose_project_goes_up_and_down() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    let file = sandbox.compose_file("shop");
+    let source = Source::open(&file).expect("open the file");
+    let tools = sandbox.block_on(Tools::find(engine.info().kind));
+    let problem = tools.problem(Some(&source));
+    if std::env::var_os("TOMIS_TEST_COMPOSE").is_none() && problem.is_some() {
+        eprintln!("skipped: {problem:?}");
+        return;
+    }
+    let run = |source: &Source, project: Option<&str>, action| {
+        let output = tools.run(source, project, action, engine.endpoint());
+        let output: Vec<_> = sandbox.block_on(output.collect());
+        for line in &output {
+            assert!(line.is_ok(), "{output:#?}");
+        }
+    };
+    let project = || {
+        let containers = sandbox.block_on(engine.containers()).expect("list");
+        let projects = Project::list(&containers).into_iter();
+        let mut projects = projects.filter(|project| {
+            let source = project.source.as_ref();
+            source.is_some_and(|source| source.files == [file.as_path()])
+        });
+        projects.next()
+    };
+    let volumes = |project: &str| {
+        let volumes = sandbox.block_on(engine.volumes()).expect("list");
+        let ours = |volume: &&Volume| volume.compose_project.as_deref() == Some(project);
+        volumes.iter().filter(ours).count()
+    };
+
+    run(&source, None, ComposeAction::Up);
+    let up = project().expect("the project is recognised by its containers");
+    assert_eq!(up.name, source.likely_name());
+    assert_eq!(up.containers.len(), 1);
+    assert!(up.containers[0].state.is_running());
+    assert_eq!(volumes(&up.name), 1);
+
+    let source = up.source.expect("the files are known");
+    let down = |with_volumes| ComposeAction::Down { with_volumes };
+    run(&source, Some(&up.name), down(false));
+    assert!(project().is_none());
+    assert_eq!(volumes(&up.name), 1, "volumes stay unless asked otherwise");
+
+    run(&source, Some(&up.name), ComposeAction::Up);
+    run(&source, Some(&up.name), down(true));
+    assert!(project().is_none());
+    assert_eq!(volumes(&up.name), 0);
 }

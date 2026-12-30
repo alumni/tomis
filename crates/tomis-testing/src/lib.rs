@@ -4,8 +4,11 @@
 //! Everything a sandbox creates carries its own label, and that label alone
 //! decides what it removes. It never touches anything else on the machine.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::error::Error;
 use std::future::Future;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bollard::Docker;
@@ -22,7 +25,8 @@ use futures::future::ready;
 use futures::{StreamExt as _, TryStreamExt as _};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
-use tomis_engine::{Endpoint, Engine, Environment, discover};
+use tomis_engine::libpod::{self, Method};
+use tomis_engine::{Endpoint, Engine, EngineKind, Environment, discover};
 
 const LABEL: &str = "io.github.tomis.test";
 
@@ -31,6 +35,7 @@ pub struct Sandbox {
     docker: Docker,
     engine: Engine,
     id: String,
+    folders: RefCell<Vec<PathBuf>>,
 }
 
 impl Sandbox {
@@ -55,6 +60,7 @@ impl Sandbox {
             docker,
             engine,
             id: format!("{}-{}", std::process::id(), now.subsec_nanos()),
+            folders: RefCell::default(),
         }
     }
 
@@ -104,6 +110,61 @@ impl Sandbox {
         }))
         .expect("create the network")
         .id
+    }
+
+    /// Creates a pod with one container that sleeps, and starts it. Podman only.
+    pub fn pod(&self, name: &str) -> String {
+        let pod = self.name(name);
+        let body = serde_json::json!({ "name": pod, "labels": self.labels() });
+        self.libpod(Method::POST, "/pods/create", Some(body));
+        let body = serde_json::json!({
+            "name": self.name(&format!("{name}-member")),
+            "image": image(),
+            "command": ["sleep", "600"],
+            "labels": self.labels(),
+            "pod": pod,
+        });
+        self.libpod(Method::POST, "/containers/create", Some(body));
+        self.libpod(Method::POST, &format!("/pods/{pod}/start"), None);
+        pod
+    }
+
+    /// Writes a Compose file for one service, with a volume and a network, and
+    /// returns its path. Nothing runs yet.
+    pub fn compose_file(&self, name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(self.name(name));
+        std::fs::create_dir_all(&folder).expect("create the project's folder");
+        let label = format!("labels: {{ {LABEL}: \"{}\" }}", self.id);
+        let text = format!(
+            "services:
+  web:
+    image: {}
+    command: [sleep, '600']
+    stop_grace_period: 0s
+    {label}
+    volumes: ['data:/data']
+volumes:
+  data:
+    {label}
+networks:
+  default:
+    {label}
+# A pod wouldn't get the label.
+x-podman:
+  in_pod: false
+",
+            image()
+        );
+        let file = folder.join("compose.yaml");
+        std::fs::write(&file, text).expect("write the Compose file");
+        self.folders.borrow_mut().push(folder);
+        file
+    }
+
+    fn libpod(&self, method: Method, path: &str, body: Option<serde_json::Value>) {
+        let body = body.map(|body| body.to_string());
+        self.block_on(libpod::request(self.engine.endpoint(), method, path, body))
+            .expect("Podman does as it's told");
     }
 
     /// Makes an image out of a container and returns its name.
@@ -161,10 +222,8 @@ impl Sandbox {
         host: HostConfig,
         port: Option<String>,
     ) -> String {
-        let image = std::env::var("TOMIS_TEST_IMAGE")
-            .unwrap_or_else(|_| "docker.io/library/alpine:3".to_owned());
         let body = ContainerCreateBody {
-            image: Some(image),
+            image: Some(image()),
             cmd: Some(command.iter().map(|part| (*part).to_owned()).collect()),
             labels: Some(self.labels()),
             exposed_ports: port.map(|port| vec![port]),
@@ -227,7 +286,7 @@ impl Sandbox {
             .is_ok()
     }
 
-    async fn clean_up(&self) -> Result<(), bollard::errors::Error> {
+    async fn clean_up(&self) -> Result<(), Box<dyn Error>> {
         let filters = HashMap::from([("label".to_owned(), vec![format!("{LABEL}={}", self.id)])]);
         let options = ListContainersOptionsBuilder::default()
             .all(true)
@@ -235,6 +294,16 @@ impl Sandbox {
             .build();
         // Checked again here, so a filter an engine ignores can't widen it.
         let ours = |labels: &HashMap<String, String>| labels.get(LABEL) == Some(&self.id);
+        if self.engine.info().kind == EngineKind::Podman {
+            let endpoint = self.engine.endpoint();
+            let pods = libpod::request(endpoint, Method::GET, "/pods/json", None).await?;
+            let pods: Vec<serde_json::Value> = serde_json::from_slice(&pods)?;
+            for pod in pods.iter().filter(|pod| pod["Labels"][LABEL] == self.id) {
+                if let Some(id) = pod["Id"].as_str() {
+                    self.engine.remove_pod(id).await?;
+                }
+            }
+        }
         for container in self.docker.list_containers(Some(options)).await? {
             let is_ours = container.labels.as_ref().is_some_and(ours);
             if let Some(id) = container.id.filter(|_| is_ours) {
@@ -277,6 +346,11 @@ impl Sandbox {
     }
 }
 
+/// What containers are made from.
+fn image() -> String {
+    std::env::var("TOMIS_TEST_IMAGE").unwrap_or_else(|_| "docker.io/library/alpine:3".to_owned())
+}
+
 impl Default for Sandbox {
     fn default() -> Self {
         Self::new()
@@ -291,6 +365,9 @@ impl Drop for Sandbox {
         });
         if !matches!(cleaned, Ok(Ok(()))) {
             eprintln!("things labelled {LABEL}={} are left over", self.id);
+        }
+        for folder in self.folders.take() {
+            let _ = std::fs::remove_dir_all(folder);
         }
     }
 }

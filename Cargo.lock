@@ -7402,6 +7402,9 @@ version = "0.1.0"
 dependencies = [
  "bollard",
  "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff 1.1.1",
  "serde",
  "serde_json",
@@ -7426,6 +7429,7 @@ version = "0.1.0"
 dependencies = [
  "bollard",
  "futures",
+ "serde_json",
  "tokio",
  "tomis-engine",
 ]
