@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Tomis and puts its installers for this system in dist/.
-# Needs: cargo install cargo-packager --version 0.11.8 --locked
+# Needs Python 3 and: cargo install cargo-packager --version 0.11.8 --locked
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -26,4 +26,22 @@ case "$(uname -s)" in
   *) formats=nsis ;;
 esac
 
+python=$(command -v python3 || command -v python)
+"$python" packaging/third-party-licenses.py target/licenses/THIRD-PARTY-LICENSES.txt
 cargo packager --release -p tomis --formats "$formats"
+
+# For distributions without a package. It unpacks into ~/.local or /usr/local.
+if [ "$(uname -s)" = Linux ]; then
+  version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+  name=tomis_${version}_$(uname -m)
+  tree=target/tarball/$name
+  rm -rf target/tarball
+  install -D -m 755 target/release/tomis "$tree/bin/tomis"
+  install -D -m 644 packaging/tomis.desktop "$tree/share/applications/tomis.desktop"
+  install -D -m 644 packaging/icons/tomis.svg \
+    "$tree/share/icons/hicolor/scalable/apps/tomis.svg"
+  install -D -m 644 -t "$tree/share/doc/tomis" \
+    README.md LICENSE-MIT LICENSE-APACHE target/licenses/THIRD-PARTY-LICENSES.txt
+  tar --create --gzip --owner=0 --group=0 --directory target/tarball \
+    --file "dist/$name.tar.gz" "$name"
+fi

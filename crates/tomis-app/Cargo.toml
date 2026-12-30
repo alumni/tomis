@@ -38,6 +38,11 @@ license-file = "../../LICENSE-MIT"
 icons = ["../../packaging/icons/*.png", "../../packaging/icons/tomis.ico"]
 before-packaging-command = "cargo build --release --locked -p tomis"
 out-dir = "../../dist"
+resources = [
+    { src = "../../LICENSE-APACHE", target = "LICENSE-APACHE" },
+    { src = "../../LICENSE-MIT", target = "LICENSE-MIT" },
+    { src = "../../target/licenses/THIRD-PARTY-LICENSES.txt", target = "THIRD-PARTY-LICENSES.txt" },
+]
 
 # Only what's opened at run time and so can't be read from the binary, plus
 # what the binary links to.
@@ -52,6 +57,8 @@ depends = [
     "libxkbcommon-x11-0",
 ]
 section = "utils"
+# The AppImage uses it as well.
+desktop-template = "../../packaging/tomis.desktop"
 
 [package.metadata.packager.macos]
 minimum-system-version = "12.0"

@@ -17,9 +17,10 @@ use bollard::models::{
     VolumeCreateRequest,
 };
 use bollard::query_parameters::{
-    CommitContainerOptionsBuilder, CreateContainerOptionsBuilder, ListContainersOptionsBuilder,
-    ListImagesOptionsBuilder, ListNetworksOptionsBuilder, ListVolumesOptionsBuilder,
-    RemoveContainerOptionsBuilder, RemoveImageOptionsBuilder, RemoveVolumeOptions,
+    CommitContainerOptionsBuilder, CreateContainerOptionsBuilder, KillContainerOptions,
+    ListContainersOptionsBuilder, ListImagesOptionsBuilder, ListNetworksOptionsBuilder,
+    ListVolumesOptionsBuilder, RemoveContainerOptionsBuilder, RemoveImageOptionsBuilder,
+    RemoveVolumeOptions,
 };
 use futures::future::ready;
 use futures::{StreamExt as _, TryStreamExt as _};
@@ -83,6 +84,11 @@ impl Sandbox {
     /// The name a container gets, unique to this sandbox.
     pub fn name(&self, name: &str) -> String {
         format!("tomis-test-{name}-{}", self.id)
+    }
+
+    /// The label that marks something as this sandbox's, and its value.
+    pub fn label(&self) -> (&'static str, &str) {
+        (LABEL, &self.id)
     }
 
     fn labels(&self) -> HashMap<String, String> {
@@ -307,6 +313,12 @@ x-podman:
         for container in self.docker.list_containers(Some(options)).await? {
             let is_ours = container.labels.as_ref().is_some_and(ours);
             if let Some(id) = container.id.filter(|_| is_ours) {
+                // Removing gives a running container ten seconds to stop. This
+                // fails if it isn't running, which is fine.
+                let _ = self
+                    .docker
+                    .kill_container(&id, None::<KillContainerOptions>)
+                    .await;
                 let options = RemoveContainerOptionsBuilder::default().force(true).build();
                 self.docker.remove_container(&id, Some(options)).await?;
             }

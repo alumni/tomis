@@ -3,11 +3,54 @@
 A native desktop app for managing containers. It works with Docker and Podman
 on Linux, Windows and macOS.
 
-Tomis is at an early stage. So far it finds the engines on the machine, keeps a
-live list of containers, creates, starts, stops and removes them, and shows
-their logs, their settings, a terminal and charts of what they use. It also
-lists, pulls and removes images, lists and removes volumes and networks, brings
-Compose projects up and down, and controls pods and Podman machines.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/containers-dark.png">
+  <img alt="A list of running containers, with charts of what one of them uses" src="docs/containers.png">
+</picture>
+
+- **Containers:** create, start, stop, pause and remove them, and see their
+  logs, settings, a terminal and charts of what they use.
+- **Images, volumes and networks:** list and remove them, and pull images.
+- **Compose:** see the projects that exist, and bring one up or down from its
+  file. This needs Docker Compose or podman-compose.
+- **Podman:** pods, and Podman machines.
+
+Tomis finds the engines on your computer by itself, and `DOCKER_HOST` too if
+it's set. It asks before it removes anything, and it collects no data. It can't
+yet use engines on other computers, sign in to registries or build images.
+
+Tomis is new. It has been used on Linux x64 with Podman; the other systems and
+Docker have had much less testing, so please report what doesn't work.
+
+## Installing
+
+Download the file for your system from the [releases](../../releases) page.
+`SHA256SUMS` there lists the checksums.
+
+### Linux (x64, arm64)
+
+Tomis needs a graphics driver with Vulkan, and Ubuntu 24.04, Debian 13 or
+anything as recent.
+
+- **Debian and Ubuntu:** `sudo apt install ./tomis_*.deb`
+- **AppImage:** make it executable with `chmod +x tomis_*.AppImage`, and run it.
+- **Anything else:** unpack the archive into your home folder with
+  `tar xzf tomis_*.tar.gz --strip-components=1 -C ~/.local`
+
+For Podman, turn on its socket: `systemctl --user enable --now podman.socket`
+
+### Windows (x64, arm64)
+
+Run the installer. It isn't signed, so Windows may say that it protected your
+PC. Choose **More info**, then **Run anyway**.
+
+### macOS (Apple silicon, macOS 12 or later)
+
+Open the `.dmg` and drag Tomis to Applications. It isn't signed by a registered
+developer, so macOS refuses to open it the first time. After that:
+
+1. Open **System Settings > Privacy & Security**.
+2. Scroll down to the message about Tomis and choose **Open Anyway**.
 
 ## Building
 
@@ -17,7 +60,8 @@ system libraries.
 
     cargo run -p tomis
 
-`packaging/package.sh` builds the installers for the system it runs on.
+`packaging/package.sh` builds the installers for the system it runs on. It needs
+Python 3 and `cargo install cargo-packager --version 0.11.8 --locked`.
 
 ## Testing
 
@@ -30,6 +74,16 @@ label everything they create and remove only that.
     podman pull "$TOMIS_TEST_IMAGE"     # or: docker pull
     cargo test -p tomis-engine --test live -- --ignored
     cargo test -p tomis --test tour     # screenshots go to target/tour
+
+The Compose test is skipped if there's no Compose tool, unless
+`TOMIS_TEST_COMPOSE` is set. `cargo test -p tomis --test tour -- readme` makes
+the pictures in `docs`; it needs `shop-web` and similar names to be free.
+
+## Releasing
+
+Set the version in `Cargo.toml`, commit it and push a tag such as `v0.1.0`. The
+workflow builds the installers for every system and puts them in a draft
+release. Try them, then publish it.
 
 ## Layout
 

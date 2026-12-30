@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tomis
+GenericName=Container manager
+Comment=Manage Docker and Podman containers
+Exec=tomis
+Icon=tomis
+Terminal=false
+Categories=Development;
+Keywords=docker;podman;container;compose;
+StartupWMClass=tomis

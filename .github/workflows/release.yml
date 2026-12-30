@@ -1,0 +1,44 @@
+# Pushing a tag such as v0.1.0 prepares a release. It stays a draft until
+# someone has tried the installers and publishes it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the version in Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$GITHUB_REF_NAME" = "v$version" ]
+
+  package:
+    needs: version
+    uses: ./.github/workflows/package.yml
+
+  draft:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the draft
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" * --draft --verify-tag \
+            --title "Tomis ${GITHUB_REF_NAME#v}" --generate-notes

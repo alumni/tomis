@@ -1,0 +1,51 @@
+# Builds the installers for every system. CI does it to be sure it works, and
+# a release publishes them.
+name: Package
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64, os: ubuntu-24.04 }
+          - { target: linux-arm64, os: ubuntu-24.04-arm }
+          - { target: windows-x64, os: windows-latest }
+          - { target: windows-arm64, os: windows-11-arm }
+          - { target: macos-arm64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - if: runner.os == 'Linux'
+        run: packaging/linux-build-deps.sh mesa-vulkan-drivers xvfb
+      - run: cargo install cargo-packager --version 0.11.8 --locked
+      - run: packaging/package.sh
+      - name: The app starts and stays up
+        run: |
+          app=target/release/tomis
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a "$app" & else "$app" & fi
+          pid=$!
+          sleep 15
+          kill -0 "$pid"
+          kill "$pid"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tomis-${{ matrix.target }}
+          path: |
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.tar.gz
+            dist/*.exe
+            dist/*.dmg
+          if-no-files-found: error

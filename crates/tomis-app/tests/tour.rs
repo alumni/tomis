@@ -2,16 +2,18 @@
 //!
 //! `cargo test -p tomis --test tour` writes to `target/tour`. Add `-- ` and the
 //! name of a part to run only that: containers, stats, create, projects,
-//! pods, machines, resources or reconnect.
+//! pods, machines, resources or reconnect. The part called readme makes the
+//! pictures in `docs`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures::StreamExt as _;
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, HeadlessAppContext, MouseButton, Window};
-use tomis_engine::compose::{Project, Source, Tools};
+use tomis_engine::compose::{ComposeAction, Project, Source, Tools};
 use tomis_engine::{EngineKind, Environment, Target};
 use tomis_testing::Sandbox;
 
@@ -373,6 +375,7 @@ fn main() {
         ["create"] => create(),
         ["projects"] => projects(),
         ["pods"] => pods(),
+        ["readme"] => readme(),
         #[cfg(unix)]
         ["machines"] => machines(),
         #[cfg(unix)]
@@ -554,6 +557,75 @@ fn projects() {
     let volume = Target::Volume(format!("{name}_data"));
     let kept = sandbox.block_on(engine.details(&volume));
     assert!(kept.is_ok(), "the volume must stay unless it's ticked");
+}
+
+/// Takes the pictures for the README. Only shows what it made itself, so the
+/// names are plain; it fails if they're taken.
+fn readme() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    let (label, id) = sandbox.label();
+    let folder = std::env::temp_dir()
+        .join(sandbox.name("readme"))
+        .join("shop");
+    std::fs::create_dir_all(&folder).expect("create the project's folder");
+    let image = std::env::var("TOMIS_TEST_IMAGE").expect("TOMIS_TEST_IMAGE is set");
+    let mut text = "services:\n".to_owned();
+    for (service, port, script) in [
+        (
+            "web",
+            "8080:80",
+            "while true; do head -c 400000000 /dev/zero | md5sum > /tmp/x; sleep 0.3; done",
+        ),
+        ("api", "3000:3000", "sleep 600"),
+        ("worker", "", "sleep 600"),
+        ("cache", "6379:6379", "sleep 600"),
+    ] {
+        text += &format!(
+            "  {service}:
+    image: {image}
+    container_name: shop-{service}
+    command: [sh, -c, '{script}']
+    stop_grace_period: 0s
+    labels: {{ {label}: \"{id}\" }}
+"
+        );
+        if !port.is_empty() {
+            text += &format!("    ports: ['127.0.0.1:{port}']\n");
+        }
+    }
+    text += &format!(
+        "networks:
+  default:
+    labels: {{ {label}: \"{id}\" }}
+x-podman:
+  in_pod: false
+"
+    );
+    let file = folder.join("compose.yaml");
+    std::fs::write(&file, text).expect("write the Compose file");
+    let source = Source::open(&file).expect("open the file");
+    let tools = sandbox.block_on(Tools::find(engine.info().kind));
+    let output = tools.run(&source, None, ComposeAction::Up, engine.endpoint());
+    let output: Vec<_> = sandbox.block_on(output.collect());
+    assert!(output.iter().all(Result::is_ok), "{output:#?}");
+
+    let mut tour = Tour::start(Environment::current());
+    tour.output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    std::fs::create_dir_all(&tour.output).expect("create the folder");
+    tour.click_label("shop-web");
+    tour.click_label("Stats");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(40) {
+        tour.step();
+    }
+    tour.save("containers");
+    tour.cx
+        .update(|cx| tomis::theme::apply(ThemeMode::Dark, cx));
+    tour.step();
+    tour.save("containers-dark");
+    drop(tour);
+    let _ = std::fs::remove_dir_all(folder.parent().expect("a parent"));
 }
 
 fn pods() {

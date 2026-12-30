@@ -508,7 +508,8 @@ fn a_compose_project_goes_up_and_down() {
     let source = Source::open(&file).expect("open the file");
     let tools = sandbox.block_on(Tools::find(engine.info().kind));
     let problem = tools.problem(Some(&source));
-    if std::env::var_os("TOMIS_TEST_COMPOSE").is_none() && problem.is_some() {
+    let is_expected = std::env::var("TOMIS_TEST_COMPOSE").is_ok_and(|value| !value.is_empty());
+    if !is_expected && problem.is_some() {
         eprintln!("skipped: {problem:?}");
         return;
     }
