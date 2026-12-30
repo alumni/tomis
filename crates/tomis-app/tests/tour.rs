@@ -99,6 +99,15 @@ impl Tour {
         self.step();
     }
 
+    /// Clicks the button that closes a dialog, and waits until it has faded.
+    /// Until then it takes the clicks meant for what's below it.
+    fn close_dialog(&mut self, button: &'static str) {
+        self.click(button);
+        self.wait_for("the dialog to close", |window, _| {
+            window.try_find(button).is_none()
+        });
+    }
+
     /// Replaces what's in the input with this label.
     fn fill(&mut self, label: &str, text: &str) {
         self.click_label(label);
@@ -264,12 +273,10 @@ fn resources() {
     tour.pause();
     tour.save("images");
     tour.click("remove-resource");
-    tour.click("ok");
+    tour.close_dialog("ok");
     tour.wait_for("the image to go", |window, _| {
         window.find_all_by_label(&image).is_empty()
     });
-    // The last dialog must have faded, or it takes the click.
-    tour.pause();
 
     // A download that can't work says why, until it's dismissed.
     tour.click("pull-image");
@@ -278,7 +285,7 @@ fn resources() {
         window.input("docker.io/library/busybox:no-such-version", cx);
     });
     tour.save("pull");
-    tour.click("ok");
+    tour.close_dialog("ok");
     tour.click_label("Dismiss");
     tour.wait_for("the failure to go", |window, _| {
         window.find_all_by_label("Dismiss").is_empty()
@@ -303,14 +310,12 @@ fn resources() {
         .block_on(sandbox.engine().remove_container(&user, false))
         .expect("remove the container");
     tour.click("remove-resource");
-    tour.click("ok");
+    tour.close_dialog("ok");
     tour.wait_for("the network to go", |window, _| {
         window.find_all_by_label(&network).is_empty()
     });
 
     tour.click_label("Volumes");
-    // The last dialog must have faded, or it takes the click.
-    tour.pause();
     tour.click("remove-unused");
     tour.wait_for("the confirmation", |window, _| {
         window.try_find("ok").is_some()
@@ -320,12 +325,12 @@ fn resources() {
     tour.save("unused");
     // This removes everything unused, so only where nothing is worth keeping.
     if std::env::var_os("TOMIS_TEST_DISPOSABLE").is_some() {
-        tour.click("ok");
+        tour.close_dialog("ok");
         tour.wait_for("the volume to go", |window, _| {
             window.find_all_by_label(&volume).is_empty()
         });
     } else {
-        tour.click("cancel");
+        tour.close_dialog("cancel");
         tour.pause();
         let target = Target::Volume(volume);
         let kept = sandbox.block_on(sandbox.engine().details(&target));
@@ -520,7 +525,7 @@ fn projects() {
     tour.save("project-open");
     tour.click("compose-file");
     tour.retype(&file.display().to_string());
-    tour.click("ok");
+    tour.close_dialog("ok");
     tour.wait_for("the project's panel", |window, _| {
         window.try_find("close-panel").is_some()
     });
@@ -645,7 +650,7 @@ fn pods() {
     tour.click("pod-remove");
     tour.pause();
     tour.save("pod-remove");
-    tour.click("ok");
+    tour.close_dialog("ok");
     tour.wait_for("the pod to go", |window, _| {
         window.find_all_by_label(&pod).is_empty()
     });
@@ -690,7 +695,7 @@ fn with_fake_podman(folder: &Path) {
     tour.save("machine-new");
     tour.click("machine-cpus");
     tour.retype("4");
-    tour.click("ok");
+    tour.close_dialog("ok");
     tour.pause();
     tour.click("machine-start");
     tour.click("machine-stop");
@@ -702,7 +707,7 @@ fn with_fake_podman(folder: &Path) {
     tour.click("machine-remove");
     tour.pause();
     tour.save("machine-remove");
-    tour.click("ok");
+    tour.close_dialog("ok");
     tour.wait_for("the machine to go", |window, _| {
         window.find_all_by_label("work").is_empty()
     });
@@ -825,12 +830,12 @@ fn containers() {
     tour.wait_for_label("Also delete its unnamed volumes");
     tour.pause();
     tour.save("remove");
-    tour.click("cancel");
+    tour.close_dialog("cancel");
     tour.pause();
     assert!(sandbox.exists(&web), "cancelling must not remove anything");
     tour.click("container-more");
     tour.click_label("Remove…");
-    tour.click("ok");
+    tour.close_dialog("ok");
     tour.wait_for("the container to go", |window, _| {
         window.find_all_by_label(&web_name).is_empty()
     });
