@@ -7,7 +7,9 @@ use gpui_kit::{AssetSource, Result, SharedString};
 // The components bring only the icons they use themselves.
 gpui_kit::assets::icon_assets!(
     Extra,
-    [Box, Container, Download, HardDrive, Network, Trash, X, Zap]
+    [
+        Box, Container, Download, HardDrive, Network, Plus, Trash, X, Zap
+    ]
 );
 
 #[derive(Clone, Copy)]

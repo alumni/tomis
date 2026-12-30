@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use tokio::io::AsyncWriteExt as _;
+use tomis_engine::create::{Draft, MountDraft, PortDraft, Restart};
 use tomis_engine::model::ContainerState;
 use tomis_engine::{Change, ContainerAction, Error, Target};
 use tomis_testing::Sandbox;
@@ -355,4 +356,107 @@ fn usage_is_measured_while_the_container_runs() {
         // It keeps one core busy, or what the machine has left of it.
         assert!((5. ..150.).contains(&rates.cpu), "{rates:?}");
     });
+}
+
+#[test]
+#[ignore = "needs a container engine"]
+fn a_container_is_created_as_described() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    let volume = sandbox.volume("data");
+    sandbox.network("net");
+    // Containers take over the image's label, so the sandbox cleans up.
+    let base = sandbox.create("base", &["true"], None);
+    let image = sandbox.image("app", &base);
+    let draft = Draft {
+        image,
+        name: sandbox.name("made"),
+        command: "sh -c 'exec sleep 600'".to_owned(),
+        ports: vec![PortDraft {
+            host: String::new(),
+            container: "80".to_owned(),
+            udp: false,
+        }],
+        variables: vec![("GREETING".to_owned(), "good day".to_owned())],
+        mounts: vec![MountDraft {
+            source: volume.clone(),
+            target: "/data".to_owned(),
+            read_only: true,
+        }],
+        network: Some(sandbox.name("net")),
+        restart: Restart::UnlessStopped,
+        memory: "64m".to_owned(),
+        cpus: "0.5".to_owned(),
+    };
+    let created = sandbox
+        .block_on(engine.create(&draft.check().expect("valid"), true))
+        .expect("create the container");
+
+    let containers = sandbox.block_on(engine.containers()).expect("list");
+    let container = containers
+        .iter()
+        .find(|container| container.id == created.id)
+        .expect("the container is listed");
+    assert_eq!(container.name, draft.name);
+    assert_eq!(container.state, ContainerState::Running);
+    assert_eq!(container.volumes, [volume]);
+    assert_eq!(container.networks, [sandbox.name("net")]);
+    assert_eq!(container.ports[0].container, 80);
+    assert!(container.ports[0].host.is_some());
+    let seen = sandbox.exec(
+        &created.id,
+        "echo $GREETING; touch /data/x 2>&1; cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max",
+    );
+    assert!(seen.contains("good day"), "{seen}");
+    assert!(seen.contains("Read-only file system"), "{seen}");
+    assert!(seen.contains("67108864"), "{seen}");
+    assert!(seen.contains("50000 100000"), "{seen}");
+    let details = sandbox
+        .block_on(engine.container_details(&created.id))
+        .expect("inspect");
+    assert!(details.json.contains("unless-stopped"));
+}
+
+#[test]
+#[ignore = "needs a container engine"]
+fn a_container_that_cannot_start_leaves_nothing_behind() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    let base = sandbox.create("base", &["true"], None);
+    let image = sandbox.image("app", &base);
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("take a port");
+    let draft = Draft {
+        image,
+        name: sandbox.name("unlucky"),
+        ports: vec![PortDraft {
+            host: taken.local_addr().expect("an address").to_string(),
+            container: "80".to_owned(),
+            udp: false,
+        }],
+        ..Default::default()
+    };
+    let container = draft.check().expect("valid");
+    let error = sandbox
+        .block_on(engine.create(&container, true))
+        .expect_err("the port is taken");
+    assert!(error.to_string().contains("in use"), "{error}");
+    // The name is free, so correcting the mistake is enough.
+    sandbox
+        .block_on(engine.create(&container, false))
+        .expect("create it without starting");
+}
+
+#[test]
+#[ignore = "needs a container engine"]
+fn missing_images_are_noticed() {
+    let sandbox = Sandbox::new();
+    let base = sandbox.create("base", &["true"], None);
+    let image = sandbox.image("app", &base);
+    let has = |name: &str| {
+        sandbox
+            .block_on(sandbox.engine().has_image(name))
+            .expect("look for the image")
+    };
+    assert!(has(&image));
+    assert!(!has("localhost/tomis-test-nothing:1"));
 }

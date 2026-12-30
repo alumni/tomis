@@ -269,6 +269,18 @@ impl<R: Row> List<R> {
         cx.notify();
     }
 
+    /// Highlights a row by its key, if the filter lets it show.
+    pub fn select(&mut self, key: &str, cx: &mut Context<Self>) {
+        // The store may have told others about the row first.
+        self.reload(cx);
+        self.table.update(cx, |table, cx| {
+            let rows = &table.delegate().rows;
+            if let Some(row) = rows.iter().position(|row| row.key() == key) {
+                table.set_selected_row(row, cx);
+            }
+        });
+    }
+
     pub fn clear_selection(&self, cx: &mut Context<Self>) {
         self.table.update(cx, |table, cx| table.clear_selection(cx));
     }

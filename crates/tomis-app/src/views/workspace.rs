@@ -47,8 +47,17 @@ impl Workspace {
     pub fn new(store: Entity<EngineStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = [
             cx.observe(&store, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&store, window, |_, _, notice, window, cx| {
+            cx.subscribe_in(&store, window, |this, _, notice, window, cx| {
                 let notification = match notice {
+                    Notice::Created(_) => {
+                        // The list selects it as soon as it's there.
+                        this.section = Section::Containers;
+                        cx.notify();
+                        return;
+                    }
+                    Notice::Warning { title, message } => {
+                        Notification::warning(message.clone()).title(title.clone())
+                    }
                     Notice::Done(message) => Notification::success(message.clone()),
                     Notice::Failed { title, message } => {
                         Notification::error(message.clone()).title(title.clone())

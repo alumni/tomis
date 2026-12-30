@@ -1,6 +1,7 @@
 mod container_actions;
 mod container_panel;
 mod containers;
+mod create;
 mod facts;
 mod list;
 mod logs;

@@ -6,6 +6,7 @@ use futures::channel::mpsc;
 use futures::future::OptionFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
+use tomis_engine::client::Created;
 use tomis_engine::model::Container;
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{
@@ -42,6 +43,13 @@ pub enum Connection {
 /// How something the user asked for turned out.
 pub enum Notice {
     Done(SharedString),
+    /// A container the user asked for is there, by its id.
+    Created(String),
+    /// It worked, but not entirely.
+    Warning {
+        title: SharedString,
+        message: SharedString,
+    },
     Failed {
         title: SharedString,
         message: SharedString,
@@ -330,6 +338,18 @@ impl EngineStore {
             let result = engine.run_action(&id, action).await;
             result.map_err(|error| (title, error.to_string()))
         });
+    }
+
+    /// Tells everyone about a container that was just created.
+    pub fn report_created(&mut self, created: Created, cx: &mut Context<Self>) {
+        if !created.warnings.is_empty() {
+            cx.emit(Notice::Warning {
+                title: "Created, but not quite as asked".into(),
+                message: created.warnings.join("\n").into(),
+            });
+        }
+        cx.emit(Notice::Created(created.id));
+        self.refresh();
     }
 
     pub fn remove_container(

@@ -8,15 +8,16 @@ use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions, StartExecResults};
 use bollard::models::{EventMessageTypeEnum, SystemVersion};
 use bollard::query_parameters::{
-    CreateImageOptionsBuilder, EventsOptionsBuilder, InspectImageOptions,
-    ListContainersOptionsBuilder, ListImagesOptions, ListNetworksOptions, ListVolumesOptions,
-    LogsOptionsBuilder, RemoveContainerOptionsBuilder, RemoveImageOptionsBuilder,
-    RemoveVolumeOptions,
+    CreateContainerOptionsBuilder, CreateImageOptionsBuilder, EventsOptionsBuilder,
+    InspectImageOptions, ListContainersOptionsBuilder, ListImagesOptions, ListNetworksOptions,
+    ListVolumesOptions, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
+    RemoveImageOptionsBuilder, RemoveVolumeOptions,
 };
 use bollard::{API_DEFAULT_VERSION, ClientVersion, Docker};
 use futures::{Stream, StreamExt as _, TryStreamExt as _};
 use tokio::io::AsyncWrite;
 
+use crate::create::NewContainer;
 use crate::details::ContainerDetails;
 use crate::discovery::Endpoint;
 use crate::logs::{LineSplitter, LogLine};
@@ -123,6 +124,14 @@ impl From<SystemVersion> for EngineInfo {
             arch: version.arch.unwrap_or_default(),
         }
     }
+}
+
+/// A new container.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Created {
+    pub id: String,
+    /// What the engine left out, such as limits the system doesn't support.
+    pub warnings: Vec<String>,
 }
 
 /// Cheap to clone: clones share the connection.
@@ -247,6 +256,44 @@ impl Engine {
                     .map(|()| progress.clone());
                 futures::future::ready(Some(result))
             })
+    }
+
+    pub async fn has_image(&self, reference: &str) -> Result<bool> {
+        let inspected = self
+            .docker
+            .inspect_image(reference, None::<InspectImageOptions>)
+            .await;
+        match inspected.map_err(Error::from) {
+            Ok(_) => Ok(true),
+            Err(Error::Engine { status: 404, .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Creates a container from an image that's here, and starts it if wanted.
+    /// One that can't start is removed again, so the user can correct it and
+    /// try once more.
+    pub async fn create(&self, container: &NewContainer, start: bool) -> Result<Created> {
+        let mut options = CreateContainerOptionsBuilder::default();
+        if let Some(name) = container.name() {
+            options = options.name(name);
+        }
+        let created = self
+            .docker
+            .create_container(Some(options.build()), container.body())
+            .await?;
+        if start && let Err(error) = self.run_action(&created.id, ContainerAction::Start).await {
+            // Without an answer it may be running after all.
+            if matches!(error, Error::Engine { .. }) {
+                // Failing to tidy up matters less than why it didn't start.
+                let _ = self.remove_container(&created.id, true).await;
+            }
+            return Err(error);
+        }
+        Ok(Created {
+            id: created.id,
+            warnings: created.warnings,
+        })
     }
 
     pub async fn run_action(&self, container: &str, action: ContainerAction) -> Result<()> {

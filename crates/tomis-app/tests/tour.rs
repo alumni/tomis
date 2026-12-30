@@ -1,7 +1,8 @@
 //! Uses the real UI on a real engine and saves what it looks like.
 //!
 //! `cargo test -p tomis --test tour` writes to `target/tour`. Add `-- ` and the
-//! name of a part to run only that: containers, stats, resources or reconnect.
+//! name of a part to run only that: containers, stats, create, resources or
+//! reconnect.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -92,6 +93,26 @@ impl Tour {
                 .is_some_and(|element| element.disabled() != Some(true))
         });
         self.update(|window, cx| window.click(id, cx));
+        self.step();
+    }
+
+    /// Replaces what's in the input with this label.
+    fn fill(&mut self, label: &str, text: &str) {
+        self.click_label(label);
+        self.retype(text);
+    }
+
+    /// Replaces what's in the focused input.
+    fn retype(&mut self, text: &str) {
+        let all = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        self.update(|window, cx| {
+            window.press(all, cx);
+            window.input(text, cx);
+        });
         self.step();
     }
 
@@ -348,12 +369,14 @@ fn main() {
         ["pull", image] => pull(image),
         ["containers"] => containers(),
         ["stats"] => stats(),
+        ["create"] => create(),
         ["resources"] => resources(),
         #[cfg(unix)]
         ["reconnect"] => reconnect(),
         [] => {
             containers();
             stats();
+            create();
             resources();
             #[cfg(unix)]
             reconnect();
@@ -392,6 +415,69 @@ fn stats() {
     });
     tour.pause();
     tour.save("no-shell");
+}
+
+/// Fills in the form for a new container, with mistakes on the way.
+fn create() {
+    let sandbox = Sandbox::new();
+    let volume = sandbox.volume("data");
+    let base = sandbox.create("base", &["true"], None);
+    // Containers take over its label, so the sandbox cleans them up.
+    let image = sandbox.image("app", &base);
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("take a port");
+    let address = taken.local_addr().expect("an address").to_string();
+    let name = sandbox.name("made");
+
+    let mut tour = Tour::start(Environment::current());
+    tour.click_label("Images");
+    tour.click_label(&image);
+    tour.click("run-image");
+    tour.pause();
+    tour.save("create-empty");
+    // The table behind it has a "Name" as well.
+    tour.click("new-name");
+    tour.retype("no good name");
+    tour.fill("Command", "sleep 600");
+    tour.click("add-port");
+    tour.fill("Port on this computer", &address);
+    tour.click("add-variable");
+    tour.fill("Variable", "GREETING");
+    tour.fill("Its value", "good day");
+    tour.click("add-mount");
+    tour.fill("Folder or volume", &volume);
+    tour.fill("Path in the container", "data");
+    tour.fill("Memory limit", "lots");
+    tour.click("create");
+    tour.pause();
+    tour.save("create-mistakes");
+
+    tour.click("new-name");
+    tour.retype(&name);
+    tour.fill("Port in the container", "80");
+    tour.fill("Path in the container", "/data");
+    tour.fill("Memory limit", "64m");
+    tour.click("create");
+    tour.wait_for("the port to be refused", |window, _| {
+        // The form can only be changed when nothing is going on.
+        window
+            .try_find("add-port")
+            .is_some_and(|button| button.disabled() != Some(true))
+    });
+    tour.cx
+        .update(|cx| tomis::theme::apply(ThemeMode::Dark, cx));
+    tour.save("create-refused");
+    drop(taken);
+    tour.click("create");
+    tour.wait_for("the new container", |window, _| {
+        window.try_find("container-stop").is_some()
+    });
+    tour.pause();
+    tour.save("created");
+    let containers = sandbox.block_on(sandbox.engine().containers());
+    let containers = containers.expect("list the containers");
+    assert!(containers.iter().any(|container| container.name == name
+        && container.state.is_running()
+        && container.volumes == [volume.as_str()]));
 }
 
 fn containers() {

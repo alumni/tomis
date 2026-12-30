@@ -27,7 +27,7 @@ use tomis_engine::{Details, Target};
 
 use super::containers::split;
 use super::list::{List, Row, Selected, compare_text};
-use super::{facts, pulls};
+use super::{create, facts, pulls};
 use crate::stores::{EngineStore, key};
 use crate::{format, runtime};
 
@@ -88,6 +88,11 @@ pub trait Resource: Row {
     fn banner(_store: &Entity<EngineStore>, _cx: &App) -> Option<AnyElement> {
         None
     }
+
+    /// What else can be done with one.
+    fn button(&self, _store: &Entity<EngineStore>, _cx: &App) -> Option<Button> {
+        None
+    }
 }
 
 impl Row for Used<Image> {
@@ -135,6 +140,16 @@ impl Row for Used<Image> {
     }
 
     fn menu(&self, menu: PopupMenu, store: &Entity<EngineStore>, cx: &App) -> PopupMenu {
+        let ready = store.read(cx).is_ready(&self.key());
+        let (image, creator) = (self.item.clone(), store.clone());
+        let menu = menu
+            .item(
+                PopupMenuItem::new("Run…")
+                    .icon(IconName::Play)
+                    .disabled(!ready)
+                    .on_click(move |_, window, cx| run(&image, &creator, window, cx)),
+            )
+            .separator();
         remove_item(self, menu, store, cx)
     }
 
@@ -174,6 +189,29 @@ impl Resource for Used<Image> {
     fn banner(store: &Entity<EngineStore>, cx: &App) -> Option<AnyElement> {
         pulls::list(store, cx)
     }
+
+    fn button(&self, store: &Entity<EngineStore>, cx: &App) -> Option<Button> {
+        let ready = store.read(cx).is_ready(&self.key());
+        let (image, store) = (self.item.clone(), store.clone());
+        Some(
+            Button::new("run-image")
+                .icon(IconName::Play)
+                .tooltip("Run…")
+                .accessibility_label("Run")
+                .ghost()
+                .small()
+                .disabled(!ready)
+                .on_click(move |_, window, cx| run(&image, &store, window, cx)),
+        )
+    }
+}
+
+/// Opens the form for a container of this image.
+fn run(image: &Image, store: &Entity<EngineStore>, window: &mut Window, cx: &mut App) {
+    let Target::Image(name) = image.target() else {
+        return;
+    };
+    create::open(store, Some(&name), window, cx);
 }
 
 impl Row for Used<Volume> {
@@ -645,6 +683,7 @@ impl<R: Resource> Render for ResourcePanel<R> {
                             .truncate()
                             .child(self.row.name()),
                     )
+                    .children(self.row.button(&self.store, cx))
                     .child(
                         Button::new("remove-resource")
                             .icon(IconName::Trash)

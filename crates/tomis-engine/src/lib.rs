@@ -2,6 +2,7 @@
 
 pub mod advice;
 pub mod client;
+pub mod create;
 pub mod details;
 pub mod discovery;
 pub mod logs;
