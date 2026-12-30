@@ -26,6 +26,7 @@ use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Details, Target};
 
 use super::containers::split;
+use super::layers::LayersView;
 use super::list::{List, Row, Selected, compare_text};
 use super::{create, facts, pulls};
 use crate::stores::{EngineStore, key};
@@ -583,12 +584,21 @@ impl<R: Resource> Render for ResourceView<R> {
 /// The user is done with the panel.
 struct Closed;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Overview,
+    Layers,
+    Inspect,
+}
+
 struct ResourcePanel<R: Resource> {
     store: Entity<EngineStore>,
     row: R,
-    show_json: bool,
+    page: Page,
     details: Option<Result<Details, SharedString>>,
     json: Entity<EditorState>,
+    /// Only images have them.
+    layers: Option<Entity<LayersView>>,
     _loading: Task<()>,
 }
 
@@ -603,6 +613,13 @@ impl<R: Resource> ResourcePanel<R> {
     ) -> Self {
         let json = cx.new(|cx| EditorState::new(window, cx).language("json"));
         let target = row.target();
+        let layers = match &target {
+            Target::Image(name) => {
+                let engine = store.read(cx).current().cloned();
+                Some(cx.new(|cx| LayersView::new(engine, name.clone(), cx)))
+            }
+            _ => None,
+        };
         let loading = store.read(cx).current().cloned().map(|engine| {
             let loading = runtime::spawn(cx, async move { engine.details(&target).await });
             cx.spawn_in(window, async move |this, cx| {
@@ -622,11 +639,20 @@ impl<R: Resource> ResourcePanel<R> {
         Self {
             store,
             row,
-            show_json: false,
+            page: Page::Overview,
             details: None,
             json,
+            layers,
             _loading: loading.unwrap_or_else(|| Task::ready(())),
         }
+    }
+
+    fn pages(&self) -> Vec<(Page, &'static str)> {
+        let mut pages = vec![(Page::Overview, "Overview"), (Page::Inspect, "Inspect")];
+        if self.layers.is_some() {
+            pages.insert(1, (Page::Layers, "Layers"));
+        }
+        pages
     }
 
     fn overview(&self, cx: &App) -> AnyElement {
@@ -657,16 +683,21 @@ impl<R: Resource> ResourcePanel<R> {
 impl<R: Resource> Render for ResourcePanel<R> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ready = self.row.is_removable() && self.store.read(cx).is_ready(&self.row.key());
-        let content = if self.show_json {
-            Editor::new(&self.json)
+        let content = match self.page {
+            Page::Overview => self.overview(cx),
+            Page::Layers => div()
+                .size_full()
+                .children(self.layers.clone())
+                .into_any_element(),
+            Page::Inspect => Editor::new(&self.json)
                 .readonly(true)
                 .appearance(false)
                 .aria_label("Everything the engine knows about it")
                 .h(gpui_kit::relative(1.))
-                .into_any_element()
-        } else {
-            self.overview(cx)
+                .into_any_element(),
         };
+        let pages = self.pages();
+        let selected = pages.iter().position(|(page, _)| *page == self.page);
         v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -711,13 +742,14 @@ impl<R: Resource> Render for ResourcePanel<R> {
                     .underline()
                     .small()
                     .px_4()
-                    .selected_index(usize::from(self.show_json))
+                    .selected_index(selected.unwrap_or_default())
                     .on_click(cx.listener(|this, index: &usize, _, cx| {
-                        this.show_json = *index == 1;
-                        cx.notify();
+                        if let Some((page, _)) = this.pages().get(*index) {
+                            this.page = *page;
+                            cx.notify();
+                        }
                     }))
-                    .child(Tab::new().label("Overview"))
-                    .child(Tab::new().label("Inspect")),
+                    .children(pages.into_iter().map(|(_, label)| Tab::new().label(label))),
             )
             .child(div().flex_1().min_h_0().child(content))
     }

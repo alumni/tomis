@@ -20,6 +20,7 @@ use tokio::io::AsyncWrite;
 use crate::create::NewContainer;
 use crate::details::ContainerDetails;
 use crate::discovery::Endpoint;
+use crate::layers::Layer;
 use crate::logs::{LineSplitter, LogLine};
 use crate::model::{Container, ContainerState};
 use crate::pull::{PullProgress, with_tag};
@@ -239,6 +240,12 @@ impl Engine {
             Target::Volume(name) => self.docker.inspect_volume(name).await?.into(),
             Target::Network(name) => self.docker.inspect_network(name, None).await?.into(),
         })
+    }
+
+    /// The steps an image was built in, the first one first.
+    pub async fn layers(&self, image: &str) -> Result<Vec<Layer>> {
+        let history = self.docker.image_history(image).await?;
+        Ok(history.into_iter().rev().map(Layer::from).collect())
     }
 
     /// Downloads an image. Yields everything known so far whenever there's

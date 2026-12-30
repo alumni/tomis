@@ -293,6 +293,16 @@ fn resources() {
     tour.wait_for_label("Remove");
     tour.pause();
     tour.save("images");
+    tour.click_label("Layers");
+    tour.wait_for("the layers", |window, _| {
+        window.try_find(("layer", 0_usize)).is_some()
+    });
+    tour.update(|window, cx| window.click(("layer", 0_usize), cx));
+    tour.wait_for("the whole instruction", |window, _| {
+        !window.find_all_by_label("Copy the instruction").is_empty()
+    });
+    tour.pause();
+    tour.save("layers");
     tour.click("remove-resource");
     tour.close_dialog("ok");
     tour.wait_for("the image to go", |window, _| {

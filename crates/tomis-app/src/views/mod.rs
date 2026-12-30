@@ -5,6 +5,7 @@ mod containers;
 mod create;
 mod facts;
 mod group;
+mod layers;
 mod list;
 mod logs;
 mod machines;

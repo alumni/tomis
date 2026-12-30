@@ -363,7 +363,7 @@ x-podman:
 }
 
 /// What containers are made from.
-fn image() -> String {
+pub fn image() -> String {
     std::env::var("TOMIS_TEST_IMAGE").unwrap_or_else(|_| "docker.io/library/alpine:3".to_owned())
 }
 

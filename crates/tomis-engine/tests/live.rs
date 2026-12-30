@@ -473,6 +473,32 @@ fn missing_images_are_noticed() {
 
 #[test]
 #[ignore = "needs a container engine"]
+fn layers_come_in_the_order_they_were_built() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    let base = sandbox.create("base", &["true"], None);
+    let image = sandbox.image("app", &base);
+    let its_image = |name: &str| sandbox.block_on(engine.layers(name)).expect("layers");
+    let layers = its_image(&image);
+    // It adds one step to those of the image it's made from.
+    let earlier = its_image(&tomis_testing::image());
+    assert_eq!(layers.len(), earlier.len() + 1);
+    assert_eq!(layers[..earlier.len()], earlier);
+    assert!(earlier[0].size > 0, "{:?}", earlier[0]);
+    assert!(
+        layers
+            .iter()
+            .all(|layer| !layer.instruction.contains("#(nop)"))
+    );
+    assert!(
+        sandbox
+            .block_on(engine.layers("localhost/tomis-test-nothing:1"))
+            .is_err()
+    );
+}
+
+#[test]
+#[ignore = "needs a container engine"]
 fn pods_are_listed_controlled_and_removed() {
     let sandbox = Sandbox::new();
     let engine = sandbox.engine();
