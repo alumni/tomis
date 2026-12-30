@@ -1,10 +1,10 @@
 //! Tomis, a container manager for Docker and Podman.
 
 mod assets;
+mod format;
 mod runtime;
 mod stores;
 pub mod theme;
-mod time;
 mod views;
 
 use gpui_kit::prelude::*;

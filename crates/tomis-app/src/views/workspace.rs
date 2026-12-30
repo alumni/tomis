@@ -1,141 +1,71 @@
-use std::collections::HashMap;
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Render, SharedString, Subscription, Window, div, px};
-use tomis_engine::{Advice, Endpoint, Engine};
+use tomis_engine::resources::{Image, Network, Volume};
+use tomis_engine::{Advice, Engine};
 
-use super::container_panel::{Closed, ContainerPanel};
-use super::container_table::ContainerTable;
-use crate::stores::{Connection, EngineStore, Failure};
+use super::containers::ContainersView;
+use super::resources::{ResourceView, Used};
+use crate::stores::{Connection, EngineStore, Notice};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Containers,
+    Images,
+    Volumes,
+    Networks,
+}
+
+impl Section {
+    const ALL: [(Self, &'static str, IconName); 4] = [
+        (Self::Containers, "Containers", IconName::Container),
+        (Self::Images, "Images", IconName::Box),
+        (Self::Volumes, "Volumes", IconName::HardDrive),
+        (Self::Networks, "Networks", IconName::Network),
+    ];
+}
 
 pub struct Workspace {
     store: Entity<EngineStore>,
-    table: Entity<TableState<ContainerTable>>,
-    filter: Entity<InputState>,
-    /// The engine the panels belong to.
-    endpoint: Option<Endpoint>,
-    /// By id, so the selection survives a refresh that moves rows.
-    selected: Option<String>,
-    /// The selected container's, and those with a shell that's still open.
-    panels: HashMap<String, (Entity<ContainerPanel>, Subscription)>,
-    _subscriptions: Vec<Subscription>,
+    section: Section,
+    containers: Entity<ContainersView>,
+    images: Entity<ResourceView<Used<Image>>>,
+    volumes: Entity<ResourceView<Used<Volume>>>,
+    networks: Entity<ResourceView<Used<Network>>>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Workspace {
     pub fn new(store: Entity<EngineStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let table = cx.new(|cx| {
-            TableState::new(ContainerTable::new(store.clone()), window, cx)
-                .col_movable(false)
-                .col_selectable(false)
-        });
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
-        let subscriptions = vec![
-            cx.observe(&store, |this, _, cx| this.reload(cx)),
-            cx.subscribe_in(&store, window, |_, _, failure: &Failure, window, cx| {
-                window.push_notification(
-                    Notification::error(failure.message.clone()).title(failure.title.clone()),
-                    cx,
-                );
-            }),
-            cx.subscribe_in(&table, window, |this, table, event, window, cx| {
-                if let TableEvent::SelectRow(row) = event {
-                    let rows = table.read(cx).delegate().rows();
-                    let id = rows.get(*row).map(|container| container.id.clone());
-                    this.select(id, window, cx);
-                }
-            }),
-            cx.subscribe(&filter, |this, filter, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let text = filter.read(cx).value();
-                    this.table.update(cx, |table, cx| {
-                        table.delegate_mut().set_filter(&text);
-                        table.delegate_mut().reload(cx);
-                        table.refresh(cx);
-                    });
-                }
+        let subscriptions = [
+            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&store, window, |_, _, notice, window, cx| {
+                let notification = match notice {
+                    Notice::Done(message) => Notification::success(message.clone()),
+                    Notice::Failed { title, message } => {
+                        Notification::error(message.clone()).title(title.clone())
+                    }
+                };
+                window.push_notification(notification, cx);
             }),
         ];
         Self {
+            section: Section::Containers,
+            containers: cx.new(|cx| ContainersView::new(store.clone(), window, cx)),
+            images: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
+            volumes: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
+            networks: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
             store,
-            table,
-            filter,
-            endpoint: None,
-            selected: None,
-            panels: HashMap::new(),
             _subscriptions: subscriptions,
         }
-    }
-
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        let endpoint = store.current().map(Engine::endpoint).cloned();
-        if endpoint != self.endpoint {
-            self.endpoint = endpoint;
-            self.panels.clear();
-        } else if store.is_loaded() {
-            self.panels.retain(|id, _| store.container(id).is_some());
-        }
-        if let Some(id) = &self.selected
-            && !self.panels.contains_key(id)
-        {
-            self.selected = None;
-        }
-        let selected = self.selected.is_some();
-        self.table.update(cx, |table, cx| {
-            table.delegate_mut().reload(cx);
-            table.refresh(cx);
-            if !selected {
-                table.clear_selection(cx);
-            }
-        });
-        cx.notify();
-    }
-
-    fn select(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if id == self.selected {
-            return;
-        }
-        // Shells stay open while the user looks at something else.
-        if let Some(previous) = self.selected.take()
-            && let Some((panel, _)) = self.panels.get(&previous)
-        {
-            if panel.read(cx).has_live_shell(cx) {
-                panel.update(cx, |panel, _| panel.hide());
-            } else {
-                self.panels.remove(&previous);
-            }
-        }
-        cx.notify();
-        let Some(id) = id else {
-            return;
-        };
-        if !self.panels.contains_key(&id) {
-            let store = self.store.read(cx);
-            let (Some(engine), Some(container)) = (store.current(), store.container(&id)) else {
-                return;
-            };
-            let (engine, container) = (engine.clone(), container.clone());
-            let store = self.store.clone();
-            let panel = cx.new(|cx| ContainerPanel::new(store, engine, container, window, cx));
-            let closed = cx.subscribe_in(&panel, window, |this, _, _: &Closed, window, cx| {
-                this.table.update(cx, |table, cx| table.clear_selection(cx));
-                this.select(None, window, cx);
-            });
-            self.panels.insert(id.clone(), (panel, closed));
-        }
-        self.selected = Some(id);
     }
 
     fn engine_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -225,57 +155,25 @@ impl Workspace {
             .w(px(200.))
             .header(self.engine_switcher(cx))
             .child(
-                SidebarMenu::new().child(
-                    SidebarMenuItem::new("Containers")
-                        .icon(IconName::Container)
-                        .active(true),
-                ),
+                SidebarMenu::new().children(Section::ALL.map(|(section, label, icon)| {
+                    SidebarMenuItem::new(label)
+                        .icon(icon)
+                        .active(self.section == section)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.section = section;
+                            cx.notify();
+                        }))
+                })),
             )
     }
 
-    fn containers(&self) -> AnyElement {
-        let list = v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h(px(48.))
-                    .px_4()
-                    .justify_between()
-                    .child(div().font_semibold().child("Containers"))
-                    .child(
-                        div().w(px(240.)).child(
-                            Input::new(&self.filter)
-                                .id("filter-containers")
-                                .aria_label("Filter containers")
-                                .prefix(Icon::new(IconName::Search).small())
-                                .cleanable(true)
-                                .small(),
-                        ),
-                    ),
-            )
-            .child(
-                div().flex_1().min_h_0().child(
-                    DataTable::new(&self.table)
-                        .accessibility_label("Containers")
-                        .bordered(false),
-                ),
-            );
-        let panel = self.selected.as_ref().and_then(|id| self.panels.get(id));
-        v_resizable("containers")
-            .child(
-                resizable_panel()
-                    .size_range(px(140.)..px(4000.))
-                    .child(list),
-            )
-            .child(
-                resizable_panel()
-                    .size(px(380.))
-                    .size_range(px(180.)..px(4000.))
-                    .visible(panel.is_some())
-                    .children(panel.map(|(panel, _)| panel.clone())),
-            )
-            .into_any_element()
+    fn content(&self) -> AnyElement {
+        match self.section {
+            Section::Containers => self.containers.clone().into_any_element(),
+            Section::Images => self.images.clone().into_any_element(),
+            Section::Volumes => self.volumes.clone().into_any_element(),
+            Section::Networks => self.networks.clone().into_any_element(),
+        }
     }
 }
 
@@ -337,17 +235,21 @@ fn unavailable(advice: &[Advice], cx: &Context<Workspace>) -> AnyElement {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let connection = self.store.read(cx).connection();
-        let lost = match connection {
-            Connection::Lost(engine) => Some(format!(
-                "{} stopped answering. Trying to reconnect…",
-                engine.info().kind.label()
-            )),
-            _ => None,
+        let store = self.store.read(cx);
+        let connection = store.connection();
+        let trouble: Option<SharedString> = match connection {
+            Connection::Lost(engine) => Some(
+                format!(
+                    "{} stopped answering. Trying to reconnect…",
+                    engine.info().kind.label()
+                )
+                .into(),
+            ),
+            _ => store.problem().cloned(),
         };
         let content = match connection {
             Connection::Unavailable(advice) => unavailable(advice, cx),
-            _ => self.containers(),
+            _ => self.content(),
         };
         h_flex()
             .size_full()
@@ -359,14 +261,14 @@ impl Render for Workspace {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .children(lost.map(|lost| {
+                    .children(trouble.map(|trouble| {
                         div()
                             .flex_none()
                             .px_4()
                             .py_2()
                             .text_sm()
                             .text_color(cx.theme().danger)
-                            .child(lost)
+                            .child(trouble)
                     }))
                     .child(div().flex_1().min_h_0().child(content)),
             )

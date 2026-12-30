@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use tomis_engine::{Engine, LogLine};
 
-use crate::{runtime, time};
+use crate::{format, runtime};
 
 /// How much of the past to ask for.
 const TAIL: usize = 2_000;
@@ -351,7 +351,7 @@ impl LogView {
         let found = highlights(&text, &self.buffer.query);
         let time = line
             .filter(|_| self.show_times)
-            .map(|line| time::local(&line.time));
+            .map(|line| format::local(&line.time));
         h_flex()
             .px_4()
             .gap_3()

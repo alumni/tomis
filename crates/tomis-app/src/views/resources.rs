@@ -1,0 +1,685 @@
+//! Images, volumes and networks: their lists, and a panel for the selected one.
+
+use std::cell::Cell;
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::description_list::DescriptionList;
+use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
+    v_flex,
+};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, Context, Entity, EventEmitter, Render, SharedString, Subscription, Task,
+    Window, div, px,
+};
+use tomis_engine::model::Container;
+use tomis_engine::resources::{Image, Network, Volume};
+use tomis_engine::{Details, Target};
+
+use super::containers::split;
+use super::list::{List, Row, Selected, compare_text};
+use super::{facts, pulls};
+use crate::stores::{EngineStore, key};
+use crate::{format, runtime};
+
+/// Something on the engine, and the names of the containers that use it.
+#[derive(Clone, PartialEq)]
+pub struct Used<T> {
+    item: T,
+    by: Vec<String>,
+}
+
+impl<T: Clone> Used<T> {
+    fn list(items: &[T], store: &EngineStore, uses: impl Fn(&Container, &T) -> bool) -> Vec<Self> {
+        items
+            .iter()
+            .map(|item| Self {
+                item: item.clone(),
+                by: store
+                    .containers()
+                    .iter()
+                    .filter(|container| uses(container, item))
+                    .map(|container| container.name.clone())
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn by_text(&self) -> SharedString {
+        self.by.join(", ").into()
+    }
+}
+
+/// What the sections for images, volumes and networks differ in.
+pub trait Resource: Row {
+    /// What one is called, such as "image".
+    const ONE: &'static str;
+    /// What removing one means.
+    const WARNING: &'static str;
+    /// Offers to include what's `Unused::Named` when clearing up.
+    const INCLUDE_NAMED: &'static str = "";
+
+    fn target(&self) -> Target;
+    fn users(&self) -> &[String];
+    /// Whether removing it can work.
+    fn is_removable(&self) -> bool;
+    /// Whether someone named it, so it may be wanted though nothing uses it.
+    fn is_named(&self) -> bool {
+        false
+    }
+
+    fn name(&self) -> SharedString {
+        self.text(0)
+    }
+
+    fn add_tools(tools: gpui_kit::Div, _store: &Entity<EngineStore>) -> gpui_kit::Div {
+        tools
+    }
+
+    fn banner(_store: &Entity<EngineStore>, _cx: &App) -> Option<AnyElement> {
+        None
+    }
+}
+
+impl Row for Used<Image> {
+    const TITLE: &'static str = "Images";
+    const COLUMNS: &'static [(&'static str, f32)] = &[
+        ("Name", 380.),
+        ("Size", 100.),
+        ("Created", 130.),
+        ("Used by", 240.),
+    ];
+    const WIDEST: usize = 0;
+
+    fn all(store: &EngineStore) -> Vec<Self> {
+        let plain = |id: &str| id.trim_start_matches("sha256:").to_owned();
+        Self::list(store.images(), store, |container, image| {
+            plain(&container.image_id) == plain(&image.id)
+        })
+    }
+
+    fn key(&self) -> String {
+        key(&self.item.target())
+    }
+
+    fn text(&self, column: usize) -> SharedString {
+        match column {
+            0 => self.item.name().into(),
+            1 => format::size(self.item.size).into(),
+            2 => format::ago(self.item.created, format::now()).into(),
+            _ => self.by_text(),
+        }
+    }
+
+    fn compare(&self, other: &Self, column: usize) -> Ordering {
+        match column {
+            0 => Ordering::Equal,
+            1 => self.item.size.cmp(&other.item.size),
+            2 => other.item.created.cmp(&self.item.created),
+            _ => self.by.len().cmp(&other.by.len()),
+        }
+    }
+
+    /// Those without a name come last.
+    fn default_order(&self, other: &Self) -> Ordering {
+        self.item.tag.is_none().cmp(&other.item.tag.is_none())
+    }
+
+    fn menu(&self, menu: PopupMenu, store: &Entity<EngineStore>, cx: &App) -> PopupMenu {
+        remove_item(self, menu, store, cx)
+    }
+
+    fn hidden_text(&self) -> Vec<&str> {
+        vec![&self.item.id]
+    }
+}
+
+impl Resource for Used<Image> {
+    const ONE: &'static str = "image";
+    const WARNING: &'static str = "To use it again, you'll have to pull or build it again. Another name for the same \
+         image keeps working.";
+    const INCLUDE_NAMED: &'static str = "Also remove images that have a name";
+
+    fn target(&self) -> Target {
+        self.item.target()
+    }
+
+    fn users(&self) -> &[String] {
+        &self.by
+    }
+
+    /// One of several names can go even while a container uses the image, so
+    /// the engine decides.
+    fn is_removable(&self) -> bool {
+        true
+    }
+
+    fn is_named(&self) -> bool {
+        self.item.tag.is_some()
+    }
+
+    fn add_tools(tools: gpui_kit::Div, store: &Entity<EngineStore>) -> gpui_kit::Div {
+        tools.child(pulls::button(store))
+    }
+
+    fn banner(store: &Entity<EngineStore>, cx: &App) -> Option<AnyElement> {
+        pulls::list(store, cx)
+    }
+}
+
+impl Row for Used<Volume> {
+    const TITLE: &'static str = "Volumes";
+    const COLUMNS: &'static [(&'static str, f32)] = &[
+        ("Name", 360.),
+        ("Project", 130.),
+        ("Created", 160.),
+        ("Used by", 220.),
+    ];
+    const WIDEST: usize = 0;
+
+    fn all(store: &EngineStore) -> Vec<Self> {
+        Self::list(store.volumes(), store, |container, volume| {
+            container.volumes.contains(&volume.name)
+        })
+    }
+
+    fn key(&self) -> String {
+        key(&self.item.target())
+    }
+
+    fn text(&self, column: usize) -> SharedString {
+        match column {
+            0 => self.item.name.clone().into(),
+            1 => self.item.compose_project.clone().unwrap_or_default().into(),
+            2 => format::local(&self.item.created).into(),
+            _ => self.by_text(),
+        }
+    }
+
+    fn compare(&self, other: &Self, column: usize) -> Ordering {
+        match column {
+            0 => Ordering::Equal,
+            1 | 2 => compare_text(&self.text(column), &other.text(column)),
+            _ => self.by.len().cmp(&other.by.len()),
+        }
+    }
+
+    /// Those the engine named come last.
+    fn default_order(&self, other: &Self) -> Ordering {
+        self.item.is_unnamed().cmp(&other.item.is_unnamed())
+    }
+
+    fn menu(&self, menu: PopupMenu, store: &Entity<EngineStore>, cx: &App) -> PopupMenu {
+        remove_item(self, menu, store, cx)
+    }
+}
+
+impl Resource for Used<Volume> {
+    const ONE: &'static str = "volume";
+    const WARNING: &'static str = "Everything stored in it is deleted for good.";
+    const INCLUDE_NAMED: &'static str = "Also remove volumes that have a name, with their data";
+
+    fn target(&self) -> Target {
+        self.item.target()
+    }
+
+    fn users(&self) -> &[String] {
+        &self.by
+    }
+
+    fn is_removable(&self) -> bool {
+        self.by.is_empty()
+    }
+
+    fn is_named(&self) -> bool {
+        !self.item.is_unnamed()
+    }
+}
+
+impl Row for Used<Network> {
+    const TITLE: &'static str = "Networks";
+    const COLUMNS: &'static [(&'static str, f32)] = &[
+        ("Name", 300.),
+        ("Driver", 100.),
+        ("Subnet", 180.),
+        ("Used by", 280.),
+    ];
+    const WIDEST: usize = 0;
+
+    fn all(store: &EngineStore) -> Vec<Self> {
+        Self::list(store.networks(), store, |container, network| {
+            container.networks.iter().any(|name| {
+                // Podman lists its default network under Docker's name.
+                *name == network.name || (name == "podman" && network.name == "bridge")
+            })
+        })
+    }
+
+    fn key(&self) -> String {
+        key(&self.item.target())
+    }
+
+    fn text(&self, column: usize) -> SharedString {
+        match column {
+            0 => self.item.name.clone().into(),
+            1 => self.item.driver.clone().into(),
+            2 => self.item.subnets.join(", ").into(),
+            _ => self.by_text(),
+        }
+    }
+
+    fn compare(&self, other: &Self, column: usize) -> Ordering {
+        match column {
+            0 => Ordering::Equal,
+            1 | 2 => compare_text(&self.text(column), &other.text(column)),
+            _ => self.by.len().cmp(&other.by.len()),
+        }
+    }
+
+    fn default_order(&self, _: &Self) -> Ordering {
+        Ordering::Equal
+    }
+
+    fn menu(&self, menu: PopupMenu, store: &Entity<EngineStore>, cx: &App) -> PopupMenu {
+        remove_item(self, menu, store, cx)
+    }
+
+    fn hidden_text(&self) -> Vec<&str> {
+        vec![self.item.compose_project.as_deref().unwrap_or_default()]
+    }
+}
+
+impl Resource for Used<Network> {
+    const ONE: &'static str = "network";
+    const WARNING: &'static str = "No container uses it.";
+
+    fn target(&self) -> Target {
+        self.item.target()
+    }
+
+    fn users(&self) -> &[String] {
+        &self.by
+    }
+
+    fn is_removable(&self) -> bool {
+        self.by.is_empty() && !self.item.is_built_in()
+    }
+}
+
+fn remove_item<R: Resource>(
+    row: &R,
+    menu: PopupMenu,
+    store: &Entity<EngineStore>,
+    cx: &App,
+) -> PopupMenu {
+    let ready = row.is_removable() && store.read(cx).is_ready(&row.key());
+    let row = row.clone();
+    let store = store.clone();
+    menu.item(
+        PopupMenuItem::new("Remove…")
+            .icon(IconName::Trash)
+            .danger()
+            .disabled(!ready)
+            .on_click(move |_, window, cx| confirm_remove(&row, &store, window, cx)),
+    )
+}
+
+fn confirm_remove<R: Resource>(
+    row: &R,
+    store: &Entity<EngineStore>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let row = row.clone();
+    let store = store.clone();
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        let thing = (row.name().to_string(), row.target());
+        let store = store.clone();
+        dialog
+            .confirm()
+            .title(format!("Remove the {} {}?", R::ONE, row.name()))
+            .description(R::WARNING)
+            .ok_text("Remove")
+            .ok_variant(ButtonVariant::Danger)
+            .on_ok(move |_, _, cx| {
+                store.update(cx, |store, cx| store.remove(vec![thing.clone()], cx));
+                true
+            })
+    });
+}
+
+/// What no container uses: first what can go without a second thought, then
+/// what someone gave a name.
+fn unused<R: Resource>(store: &EngineStore) -> (Vec<R>, Vec<R>) {
+    if !store.is_loaded() || store.engine().is_none() {
+        return (Vec::new(), Vec::new());
+    }
+    R::all(store)
+        .into_iter()
+        .filter(|row| row.users().is_empty() && row.is_removable())
+        .partition(|row| !row.is_named())
+}
+
+/// Lists exactly what will be removed, and removes just that.
+fn confirm_remove_unused<R: Resource>(
+    store: &Entity<EngineStore>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (unnamed, named) = unused::<R>(store.read(cx));
+    let store = store.clone();
+    let with_named = Rc::new(Cell::new(false));
+    window.open_alert_dialog(cx, move |dialog, _, cx| {
+        let chosen: Vec<_> = unnamed
+            .iter()
+            .chain(named.iter().filter(|_| with_named.get()))
+            .map(|row| (row.name().to_string(), row.target()))
+            .collect();
+        let names: Vec<_> = chosen
+            .iter()
+            .map(|(name, _)| div().truncate().child(SharedString::from(name.clone())))
+            .collect();
+        let what = R::TITLE.to_lowercase();
+        let summary = match names.len() {
+            0 => format!("All unused {what} have a name."),
+            1 => format!("1 {} will be removed:", R::ONE),
+            count => format!("{count} {what} will be removed:"),
+        };
+        let ticked = with_named.clone();
+        let store = store.clone();
+        dialog
+            .confirm()
+            .title(format!("Remove unused {what}?"))
+            .description(
+                v_flex()
+                    .gap_3()
+                    .child(summary)
+                    .when(!names.is_empty(), |content| {
+                        content.child(
+                            div()
+                                .max_h(px(220.))
+                                .p_2()
+                                .rounded(cx.theme().radius)
+                                .bg(cx.theme().muted)
+                                .text_color(cx.theme().foreground)
+                                .overflow_y_scrollbar()
+                                .children(names),
+                        )
+                    })
+                    .when(!named.is_empty(), |content| {
+                        content.child(
+                            Checkbox::new("include-named")
+                                .label(format!("{} ({})", R::INCLUDE_NAMED, named.len()))
+                                .checked(with_named.get())
+                                .on_change(move |checked, window, _| {
+                                    ticked.set(*checked);
+                                    window.refresh();
+                                }),
+                        )
+                    }),
+            )
+            .ok_text("Remove")
+            .ok_variant(ButtonVariant::Danger)
+            .on_ok(move |_, _, cx| {
+                if chosen.is_empty() {
+                    return false;
+                }
+                store.update(cx, |store, cx| store.remove(chosen.clone(), cx));
+                true
+            })
+    });
+}
+
+pub struct ResourceView<R: Resource> {
+    store: Entity<EngineStore>,
+    list: Entity<List<R>>,
+    panel: Option<(Entity<ResourcePanel<R>>, Subscription)>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl<R: Resource> ResourceView<R> {
+    pub fn new(store: Entity<EngineStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let tools = store.clone();
+        let banner = store.clone();
+        let list = cx.new(|cx| {
+            List::new(store.clone(), window, cx)
+                .with_tools(move |_, cx| {
+                    let (unnamed, named) = unused::<R>(tools.read(cx));
+                    let store = tools.clone();
+                    let bar = R::add_tools(h_flex().gap_2(), &tools);
+                    bar.child(
+                        Button::new("remove-unused")
+                            .label("Remove unused…")
+                            .small()
+                            .disabled(unnamed.is_empty() && named.is_empty())
+                            .on_click(move |_, window, cx| {
+                                confirm_remove_unused::<R>(&store, window, cx);
+                            }),
+                    )
+                    .into_any_element()
+                })
+                .with_banner(move |_, cx| {
+                    let banner = R::banner(&banner, cx);
+                    div().flex_none().children(banner).into_any_element()
+                })
+        });
+        let subscriptions = [
+            cx.observe(&store, Self::reload),
+            cx.subscribe_in(&list, window, |this, _, Selected(key), window, cx| {
+                this.select(key, window, cx);
+            }),
+        ];
+        Self {
+            store,
+            list,
+            panel: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn select(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|(panel, _)| panel.read(cx).row.key() == key)
+        {
+            return;
+        }
+        let row = R::all(self.store.read(cx))
+            .into_iter()
+            .find(|row| row.key() == key);
+        self.panel = row.map(|row| {
+            let store = self.store.clone();
+            let panel = cx.new(|cx| ResourcePanel::new(store, row, window, cx));
+            let closed = cx.subscribe(&panel, |this, _, _: &Closed, cx| this.close(cx));
+            (panel, closed)
+        });
+        cx.notify();
+    }
+
+    fn reload(&mut self, store: Entity<EngineStore>, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some((panel, _)) = &self.panel else {
+            return;
+        };
+        let key = panel.read(cx).row.key();
+        let row = R::all(store.read(cx))
+            .into_iter()
+            .find(|row| row.key() == key);
+        match row {
+            Some(row) => panel.update(cx, |panel, cx| {
+                panel.row = row;
+                cx.notify();
+            }),
+            None => self.close(cx),
+        }
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.panel = None;
+        self.list.update(cx, |list, cx| list.clear_selection(cx));
+        cx.notify();
+    }
+}
+
+impl<R: Resource> Render for ResourceView<R> {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let panel = self.panel.as_ref();
+        split(
+            R::TITLE,
+            self.list.clone().into_any_element(),
+            panel.map(|(panel, _)| panel.clone().into_any_element()),
+        )
+    }
+}
+
+/// The user is done with the panel.
+struct Closed;
+
+struct ResourcePanel<R: Resource> {
+    store: Entity<EngineStore>,
+    row: R,
+    show_json: bool,
+    details: Option<Result<Details, SharedString>>,
+    json: Entity<EditorState>,
+    _loading: Task<()>,
+}
+
+impl<R: Resource> EventEmitter<Closed> for ResourcePanel<R> {}
+
+impl<R: Resource> ResourcePanel<R> {
+    fn new(
+        store: Entity<EngineStore>,
+        row: R,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let json = cx.new(|cx| EditorState::new(window, cx).language("json"));
+        let target = row.target();
+        let loading = store.read(cx).current().cloned().map(|engine| {
+            let loading = runtime::spawn(cx, async move { engine.details(&target).await });
+            cx.spawn_in(window, async move |this, cx| {
+                let loaded = loading.await;
+                this.update_in(cx, |this, window, cx| {
+                    if let Ok(details) = &loaded {
+                        let json = details.json.clone();
+                        this.json
+                            .update(cx, |editor, cx| editor.set_value(json, window, cx));
+                    }
+                    this.details = Some(loaded.map_err(|error| error.to_string().into()));
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+        Self {
+            store,
+            row,
+            show_json: false,
+            details: None,
+            json,
+            _loading: loading.unwrap_or_else(|| Task::ready(())),
+        }
+    }
+
+    fn overview(&self, cx: &App) -> AnyElement {
+        let details = match &self.details {
+            None => return facts::notice("Loading…", cx),
+            Some(Err(error)) => return facts::error(error.clone(), cx),
+            Some(Ok(details)) => details,
+        };
+        let mut list = DescriptionList::horizontal();
+        // Long, so it gets a line of its own.
+        for (label, value) in &details.facts {
+            let span = if value.len() > 40 { 2 } else { 1 };
+            list = list.item(*label, value.clone(), span);
+        }
+        let users = self.row.users();
+        let mut sections = vec![(
+            "Used by",
+            users
+                .iter()
+                .map(|name| (name.clone(), String::new()))
+                .collect(),
+        )];
+        sections.extend(details.sections.iter().cloned());
+        facts::page(list, sections, cx)
+    }
+}
+
+impl<R: Resource> Render for ResourcePanel<R> {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ready = self.row.is_removable() && self.store.read(cx).is_ready(&self.row.key());
+        let content = if self.show_json {
+            Editor::new(&self.json)
+                .readonly(true)
+                .appearance(false)
+                .aria_label("Everything the engine knows about it")
+                .h(gpui_kit::relative(1.))
+                .into_any_element()
+        } else {
+            self.overview(cx)
+        };
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .px_4()
+                    .py_2()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_semibold()
+                            .truncate()
+                            .child(self.row.name()),
+                    )
+                    .child(
+                        Button::new("remove-resource")
+                            .icon(IconName::Trash)
+                            .tooltip("Remove")
+                            .accessibility_label("Remove")
+                            .ghost()
+                            .small()
+                            .disabled(!ready)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                confirm_remove(&this.row, &this.store, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("close-panel")
+                            .icon(IconName::X)
+                            .tooltip("Close")
+                            .accessibility_label("Close")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
+                    ),
+            )
+            .child(
+                TabBar::new("resource-tabs")
+                    .underline()
+                    .small()
+                    .px_4()
+                    .selected_index(usize::from(self.show_json))
+                    .on_click(cx.listener(|this, index: &usize, _, cx| {
+                        this.show_json = *index == 1;
+                        cx.notify();
+                    }))
+                    .child(Tab::new().label("Overview"))
+                    .child(Tab::new().label("Inspect")),
+            )
+            .child(div().flex_1().min_h_0().child(content))
+    }
+}

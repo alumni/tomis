@@ -5,7 +5,10 @@ use std::borrow::Cow;
 use gpui_kit::{AssetSource, Result, SharedString};
 
 // The components bring only the icons they use themselves.
-gpui_kit::assets::icon_assets!(Extra, [Container, Trash, X, Zap]);
+gpui_kit::assets::icon_assets!(
+    Extra,
+    [Box, Container, Download, HardDrive, Network, Trash, X, Zap]
+);
 
 #[derive(Clone, Copy)]
 pub struct Assets;

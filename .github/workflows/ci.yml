@@ -57,6 +57,8 @@ jobs:
     env:
       TOMIS_TEST_ENGINE: ${{ matrix.engine }}
       TOMIS_TEST_IMAGE: docker.io/library/alpine:3
+      # Nothing here is worth keeping, so clearing up can be tested as well.
+      TOMIS_TEST_DISPOSABLE: 1
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1

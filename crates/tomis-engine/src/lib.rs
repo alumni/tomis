@@ -8,12 +8,16 @@ pub mod logs;
 pub mod machine;
 pub mod model;
 mod process;
+pub mod pull;
+pub mod resources;
 
 pub use advice::{Advice, advice};
-pub use client::{ContainerAction, Engine, EngineInfo, EngineKind, ExecSession};
+pub use client::{Change, ContainerAction, Engine, EngineInfo, EngineKind, ExecSession};
 pub use details::ContainerDetails;
 pub use discovery::{Candidate, Endpoint, Environment, Probe, ProbeFailure, discover};
 pub use logs::LogLine;
+pub use pull::PullProgress;
+pub use resources::{Details, Target};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -22,6 +26,8 @@ pub enum Error {
     /// The engine answered with an error. The message is written for people.
     #[error("{message}")]
     Engine { status: u16, message: String },
+    #[error("It's still used by {}", .0.join(", "))]
+    InUse(Vec<String>),
     #[error("The container has no shell to run")]
     NoShell,
     #[error("{0}")]

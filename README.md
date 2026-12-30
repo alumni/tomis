@@ -5,7 +5,8 @@ on Linux, Windows and macOS.
 
 Tomis is at an early stage. So far it finds the engines on the machine, keeps a
 live list of containers, starts, stops and removes them, and shows their logs,
-their settings and a terminal.
+their settings and a terminal. It also lists, pulls and removes images, and
+lists and removes volumes and networks.
 
 ## Building
 
@@ -22,7 +23,7 @@ system libraries.
     cargo test --workspace
 
 Two more suites need a running engine and an image that contains `sh`. They
-label every container they create and remove only those.
+label everything they create and remove only that.
 
     export TOMIS_TEST_IMAGE=docker.io/library/alpine:3
     podman pull "$TOMIS_TEST_IMAGE"     # or: docker pull

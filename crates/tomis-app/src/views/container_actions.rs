@@ -138,7 +138,9 @@ pub fn confirm_remove(
             .ok_text("Remove")
             .ok_variant(ButtonVariant::Danger)
             .on_ok(move |_, _, cx| {
-                store.update(cx, |store, cx| store.remove(&removed, chosen.get(), cx));
+                store.update(cx, |store, cx| {
+                    store.remove_container(&removed, chosen.get(), cx)
+                });
                 true
             })
     });

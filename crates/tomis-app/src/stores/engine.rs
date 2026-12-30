@@ -2,21 +2,32 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::time::Duration;
 
-use futures::future::{Either, select};
+use futures::channel::mpsc;
+use futures::future::OptionFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 use tomis_engine::model::Container;
+use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{
-    Advice, ContainerAction, Engine, Environment, Probe, ProbeFailure, advice, discover,
+    Advice, Change, ContainerAction, Engine, Environment, Error, Probe, ProbeFailure, PullProgress,
+    Target, advice, discover,
 };
 
 use crate::runtime;
 
 /// Starting one container causes a burst of events; refresh once per burst.
 const SETTLE: Duration = Duration::from_millis(150);
-/// Keeps wording such as "Up 3 minutes" true when nothing happens.
+/// Keeps wording such as "Up 3 minutes" true when nothing happens, and
+/// catches changes the engine doesn't report.
 const REFRESH: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(3);
+
+const EVERYTHING: [Change; 4] = [
+    Change::Containers,
+    Change::Images,
+    Change::Volumes,
+    Change::Networks,
+];
 
 pub enum Connection {
     Searching,
@@ -28,10 +39,57 @@ pub enum Connection {
     Unavailable(Vec<Advice>),
 }
 
-/// Something the user asked for that didn't work.
-pub struct Failure {
-    pub title: SharedString,
-    pub message: SharedString,
+/// How something the user asked for turned out.
+pub enum Notice {
+    Done(SharedString),
+    Failed {
+        title: SharedString,
+        message: SharedString,
+    },
+}
+
+#[derive(Default)]
+struct Lists {
+    containers: Vec<Container>,
+    images: Vec<Image>,
+    volumes: Vec<Volume>,
+    networks: Vec<Network>,
+}
+
+/// The lists that were asked for.
+struct Loaded {
+    containers: Option<tomis_engine::Result<Vec<Container>>>,
+    images: Option<tomis_engine::Result<Vec<Image>>>,
+    volumes: Option<tomis_engine::Result<Vec<Volume>>>,
+    networks: Option<tomis_engine::Result<Vec<Network>>>,
+}
+
+impl Loaded {
+    async fn load(engine: Engine, wanted: HashSet<Change>) -> Self {
+        let want = |change| wanted.contains(&change).then_some(());
+        let (containers, images, volumes, networks) = futures::join!(
+            OptionFuture::from(want(Change::Containers).map(|()| engine.containers())),
+            OptionFuture::from(want(Change::Images).map(|()| engine.images())),
+            OptionFuture::from(want(Change::Volumes).map(|()| engine.volumes())),
+            OptionFuture::from(want(Change::Networks).map(|()| engine.networks())),
+        );
+        Self {
+            containers,
+            images,
+            volumes,
+            networks,
+        }
+    }
+}
+
+/// An image being downloaded.
+pub struct Pull {
+    pub id: usize,
+    pub reference: SharedString,
+    pub progress: PullProgress,
+    pub error: Option<SharedString>,
+    /// Dropping it stops the download.
+    _work: Task<()>,
 }
 
 /// The engines on this machine, and what's on the one in use.
@@ -40,15 +98,20 @@ pub struct EngineStore {
     probes: Vec<Probe>,
     searching: bool,
     connection: Connection,
-    containers: Vec<Container>,
+    lists: Lists,
     loaded: bool,
-    /// Containers with an action under way, by id.
+    /// Why a list may be out of date, though the engine answers.
+    problem: Option<SharedString>,
+    /// What's being changed right now, by key.
     busy: HashSet<String>,
+    pulls: Vec<Pull>,
+    pulls_started: usize,
+    refresh: mpsc::UnboundedSender<()>,
     _search: Task<()>,
     _sync: Task<()>,
 }
 
-impl EventEmitter<Failure> for EngineStore {}
+impl EventEmitter<Notice> for EngineStore {}
 
 impl EngineStore {
     pub fn new(environment: Environment, cx: &mut Context<Self>) -> Self {
@@ -57,9 +120,13 @@ impl EngineStore {
             probes: Vec::new(),
             searching: false,
             connection: Connection::Searching,
-            containers: Vec::new(),
+            lists: Lists::default(),
             loaded: false,
+            problem: None,
             busy: HashSet::new(),
+            pulls: Vec::new(),
+            pulls_started: 0,
+            refresh: mpsc::unbounded().0,
             _search: Task::ready(()),
             _sync: Task::ready(()),
         };
@@ -119,16 +186,19 @@ impl EngineStore {
     /// Switches to an engine.
     pub fn connect(&mut self, engine: Engine, cx: &mut Context<Self>) {
         self.connection = Connection::Connected(engine.clone());
-        self.containers.clear();
+        self.lists = Lists::default();
         self.loaded = false;
+        self.problem = None;
         self.busy.clear();
+        let (refresh, mut refreshes) = mpsc::unbounded();
+        self.refresh = refresh;
         cx.notify();
         self._sync = cx.spawn(async move |this, cx| {
             let endpoint = engine.endpoint().clone();
             let mut current = Some(engine);
             loop {
                 if let Some(engine) = current.take() {
-                    Self::follow(&this, &engine, cx).await;
+                    Self::follow(&this, &engine, &mut refreshes, cx).await;
                     let updated = this.update(cx, |this, cx| {
                         this.connection = Connection::Lost(engine);
                         cx.notify();
@@ -154,42 +224,94 @@ impl EngineStore {
         });
     }
 
-    /// Keeps the list current until the connection is lost.
-    async fn follow(this: &WeakEntity<Self>, engine: &Engine, cx: &mut AsyncApp) {
+    /// Keeps the lists current until the connection is lost.
+    async fn follow(
+        this: &WeakEntity<Self>,
+        engine: &Engine,
+        refreshes: &mut mpsc::UnboundedReceiver<()>,
+        cx: &mut AsyncApp,
+    ) {
         // Subscribe before loading, so nothing that happens between is missed.
-        let changes = engine.container_changes();
+        let changes = engine.changes();
         let mut changes = cx.update(|cx| runtime::stream(cx, 64, changes));
+        let mut outdated = HashSet::from(EVERYTHING);
         loop {
-            let load = engine.clone();
-            let load = cx.update(|cx| runtime::spawn(cx, async move { load.containers().await }));
-            let Ok(containers) = load.await else {
-                return;
-            };
-            let updated = this.update(cx, |this, cx| {
-                if !this.loaded || this.containers != containers {
-                    this.containers = containers;
-                    this.loaded = true;
-                    cx.notify();
-                }
-            });
-            if updated.is_err() {
+            let load = Loaded::load(engine.clone(), std::mem::take(&mut outdated));
+            let loaded = cx.update(|cx| runtime::spawn(cx, load)).await;
+            let connected = this.update(cx, |this, cx| this.apply(loaded, cx));
+            if !matches!(connected, Ok(true)) {
                 return;
             }
-            let pause = cx.background_executor().timer(REFRESH);
-            match select(changes.next(), pause.boxed()).await {
-                Either::Left((Some(Ok(())), _)) => {
+            let mut pause = cx.background_executor().timer(REFRESH).fuse();
+            futures::select! {
+                change = changes.next() => {
+                    let Some(Ok(change)) = change else {
+                        return;
+                    };
+                    outdated.insert(change);
                     cx.background_executor().timer(SETTLE).await;
                 }
-                Either::Left(_) => return,
-                Either::Right(_) => {}
+                _ = refreshes.next() => outdated.extend(EVERYTHING),
+                () = pause => outdated.extend(EVERYTHING),
             }
             // Everything that arrived meanwhile is covered by the next load.
             while let Ok(change) = changes.try_recv() {
-                if change.is_err() {
+                let Ok(change) = change else {
                     return;
-                }
+                };
+                outdated.insert(change);
+            }
+            while refreshes.try_recv().is_ok() {
+                outdated.extend(EVERYTHING);
+            }
+            // Unnamed volumes come and go with containers, and not every
+            // engine says so.
+            if outdated.contains(&Change::Containers) {
+                outdated.insert(Change::Volumes);
             }
         }
+    }
+
+    /// Takes in what was loaded. Returns whether the engine still answers.
+    fn apply(&mut self, loaded: Loaded, cx: &mut Context<Self>) -> bool {
+        let mut changed = !self.loaded;
+        let mut problem = None;
+        let mut connected = true;
+        // Whatever failed keeps its last state.
+        let mut check = |error: Error| {
+            connected &= !matches!(error, Error::Connection(_));
+            problem = Some(SharedString::from(error.to_string()));
+        };
+        let lists = &mut self.lists;
+        replace(
+            &mut lists.containers,
+            loaded.containers,
+            &mut changed,
+            &mut check,
+        );
+        replace(&mut lists.images, loaded.images, &mut changed, &mut check);
+        replace(&mut lists.volumes, loaded.volumes, &mut changed, &mut check);
+        replace(
+            &mut lists.networks,
+            loaded.networks,
+            &mut changed,
+            &mut check,
+        );
+        if !connected {
+            return false;
+        }
+        self.loaded = true;
+        if changed || self.problem != problem {
+            self.problem = problem;
+            cx.notify();
+        }
+        true
+    }
+
+    /// Loads everything again soon, without waiting for the engine's word.
+    fn refresh(&self) {
+        // Fails only without an engine, when there's nothing to load.
+        let _ = self.refresh.unbounded_send(());
     }
 
     pub fn run_action(
@@ -203,54 +325,160 @@ impl EngineStore {
             action.label().to_lowercase(),
             container.name
         );
-        self.work(container, title, cx, move |engine, id| async move {
-            engine.run_action(&id, action).await
+        let id = container.id.clone();
+        self.work(vec![container.id.clone()], cx, move |engine| async move {
+            let result = engine.run_action(&id, action).await;
+            result.map_err(|error| (title, error.to_string()))
         });
     }
 
-    pub fn remove(&mut self, container: &Container, with_volumes: bool, cx: &mut Context<Self>) {
-        let title = format!("Couldn't remove {}", container.name);
-        self.work(container, title, cx, move |engine, id| async move {
-            engine.remove_container(&id, with_volumes).await
-        });
-    }
-
-    /// Does something to a container that isn't busy, and reports a failure.
-    /// The list then changes by itself, through the engine's events.
-    fn work<F>(
+    pub fn remove_container(
         &mut self,
         container: &Container,
-        title: String,
+        with_volumes: bool,
         cx: &mut Context<Self>,
-        work: impl FnOnce(Engine, String) -> F,
-    ) where
-        F: Future<Output = tomis_engine::Result<()>> + Send + 'static,
+    ) {
+        let title = format!("Couldn't remove {}", container.name);
+        let id = container.id.clone();
+        self.work(vec![container.id.clone()], cx, move |engine| async move {
+            let result = engine.remove_container(&id, with_volumes).await;
+            result.map_err(|error| (title, error.to_string()))
+        });
+    }
+
+    /// Removes things by their names, one after the other. One that fails
+    /// doesn't hold up the rest.
+    pub fn remove(&mut self, things: Vec<(String, Target)>, cx: &mut Context<Self>) {
+        let keys = things.iter().map(|(_, target)| key(target)).collect();
+        self.work(keys, cx, move |engine| async move {
+            let count = things.len();
+            let mut failures = Vec::new();
+            for (name, target) in things {
+                if let Err(error) = engine.remove(&target).await {
+                    failures.push((name, error.to_string()));
+                }
+            }
+            match failures.as_slice() {
+                [] => Ok(()),
+                [(name, message)] => Err((format!("Couldn't remove {name}"), message.clone())),
+                _ => Err((
+                    format!("Couldn't remove {} of {count}", failures.len()),
+                    failures
+                        .iter()
+                        .map(|(name, message)| format!("{name}: {message}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                )),
+            }
+        });
+    }
+
+    /// Changes things that aren't being changed already, and reports a
+    /// failure, given as a title and a message.
+    fn work<F>(&mut self, keys: Vec<String>, cx: &mut Context<Self>, work: impl FnOnce(Engine) -> F)
+    where
+        F: Future<Output = Result<(), (String, String)>> + Send + 'static,
     {
         let Some(engine) = self.engine().cloned() else {
             return;
         };
-        let id = container.id.clone();
-        if !self.busy.insert(id.clone()) {
+        if keys.iter().any(|key| self.busy.contains(key)) {
             return;
         }
+        self.busy.extend(keys.iter().cloned());
         cx.notify();
-        let work = runtime::spawn(cx, work(engine, id.clone()));
+        let work = runtime::spawn(cx, work(engine));
         // Detached, so it goes on when the user switches to another engine.
         cx.spawn(async move |this, cx| {
             let result = work.await;
             this.update(cx, |this, cx| {
-                this.busy.remove(&id);
-                if let Err(error) = result {
-                    cx.emit(Failure {
+                for key in keys {
+                    this.busy.remove(&key);
+                }
+                if let Err((title, message)) = result {
+                    cx.emit(Notice::Failed {
                         title: title.into(),
-                        message: error.to_string().into(),
+                        message: message.into(),
                     });
                 }
+                this.refresh();
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Downloads an image.
+    pub fn pull(&mut self, reference: &str, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let mut progress = runtime::stream(cx, 64, engine.pull(reference));
+        self.pulls_started += 1;
+        let id = self.pulls_started;
+        let work = cx.spawn(async move |this, cx| {
+            let mut result = Ok(());
+            while let Some(mut step) = progress.next().await {
+                // Only the latest state matters.
+                while step.is_ok()
+                    && let Ok(newer) = progress.try_recv()
+                {
+                    step = newer;
+                }
+                match step {
+                    Ok(step) => {
+                        let updated = this.update(cx, |this, cx| {
+                            if let Some(pull) = this.pulls.iter_mut().find(|pull| pull.id == id) {
+                                pull.progress = step;
+                                cx.notify();
+                            }
+                        });
+                        if updated.is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        result = Err(error);
+                        break;
+                    }
+                }
+            }
+            this.update(cx, |this, cx| {
+                let Some(index) = this.pulls.iter().position(|pull| pull.id == id) else {
+                    return;
+                };
+                match result {
+                    Ok(()) => {
+                        let pull = this.pulls.remove(index);
+                        cx.emit(Notice::Done(format!("Pulled {}", pull.reference).into()));
+                    }
+                    // Stays, so the user can read it and try again.
+                    Err(error) => this.pulls[index].error = Some(error.to_string().into()),
+                }
+                this.refresh();
+                cx.notify();
+            })
+            .ok();
+        });
+        self.pulls.push(Pull {
+            id,
+            reference: reference.to_owned().into(),
+            progress: PullProgress::default(),
+            error: None,
+            _work: work,
+        });
+        cx.notify();
+    }
+
+    /// Stops a download, or clears one that failed.
+    pub fn end_pull(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.pulls.retain(|pull| pull.id != id);
+        cx.notify();
+    }
+
+    pub fn pulls(&self) -> &[Pull] {
+        &self.pulls
     }
 
     pub fn connection(&self) -> &Connection {
@@ -282,21 +510,65 @@ impl EngineStore {
         self.searching
     }
 
+    pub fn problem(&self) -> Option<&SharedString> {
+        self.problem.as_ref()
+    }
+
     pub fn containers(&self) -> &[Container] {
-        &self.containers
+        &self.lists.containers
+    }
+
+    pub fn images(&self) -> &[Image] {
+        &self.lists.images
+    }
+
+    pub fn volumes(&self) -> &[Volume] {
+        &self.lists.volumes
+    }
+
+    pub fn networks(&self) -> &[Network] {
+        &self.lists.networks
     }
 
     pub fn container(&self, id: &str) -> Option<&Container> {
-        self.containers.iter().find(|container| container.id == id)
+        self.containers()
+            .iter()
+            .find(|container| container.id == id)
     }
 
-    /// Whether the list has arrived, so an empty one means there are none.
+    /// Whether the lists have arrived, so an empty one means there are none.
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }
 
-    /// Whether the container can take an action now.
-    pub fn is_ready(&self, id: &str) -> bool {
-        self.engine().is_some() && !self.busy.contains(id)
+    /// Whether something can be changed now.
+    pub fn is_ready(&self, key: &str) -> bool {
+        self.engine().is_some() && !self.is_busy(key)
+    }
+
+    /// Whether something is being changed right now.
+    pub fn is_busy(&self, key: &str) -> bool {
+        self.busy.contains(key)
+    }
+}
+
+/// Tells apart things of different kinds with the same name.
+pub fn key(target: &Target) -> String {
+    format!("{target:?}")
+}
+
+fn replace<T: PartialEq>(
+    list: &mut Vec<T>,
+    loaded: Option<tomis_engine::Result<Vec<T>>>,
+    changed: &mut bool,
+    failed: &mut impl FnMut(Error),
+) {
+    match loaded {
+        Some(Ok(new)) if *list != new => {
+            *list = new;
+            *changed = true;
+        }
+        Some(Err(error)) => failed(error),
+        _ => {}
     }
 }

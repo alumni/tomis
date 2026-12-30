@@ -1,4 +1,5 @@
-//! Throwaway containers on a real engine, for tests.
+//! Throwaway containers, images, volumes and networks on a real engine, for
+//! tests.
 //!
 //! Everything a sandbox creates carries its own label, and that label alone
 //! decides what it removes. It never touches anything else on the machine.
@@ -8,9 +9,14 @@ use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bollard::Docker;
-use bollard::models::{ContainerCreateBody, HostConfig, PortBinding};
+use bollard::models::{
+    ContainerConfig, ContainerCreateBody, HostConfig, NetworkCreateRequest, PortBinding,
+    VolumeCreateRequest,
+};
 use bollard::query_parameters::{
-    CreateContainerOptionsBuilder, ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
+    CommitContainerOptionsBuilder, CreateContainerOptionsBuilder, ListContainersOptionsBuilder,
+    ListImagesOptionsBuilder, ListNetworksOptionsBuilder, ListVolumesOptionsBuilder,
+    RemoveContainerOptionsBuilder, RemoveImageOptionsBuilder, RemoveVolumeOptions,
 };
 use futures::future::ready;
 use futures::{StreamExt as _, TryStreamExt as _};
@@ -73,26 +79,97 @@ impl Sandbox {
         format!("tomis-test-{name}-{}", self.id)
     }
 
+    fn labels(&self) -> HashMap<String, String> {
+        HashMap::from([(LABEL.to_owned(), self.id.clone())])
+    }
+
+    /// Creates a volume and returns its name.
+    pub fn volume(&self, name: &str) -> String {
+        let name = self.name(name);
+        self.block_on(self.docker.create_volume(VolumeCreateRequest {
+            name: Some(name.clone()),
+            labels: Some(self.labels()),
+            ..Default::default()
+        }))
+        .expect("create the volume");
+        name
+    }
+
+    /// Creates a network and returns its id.
+    pub fn network(&self, name: &str) -> String {
+        self.block_on(self.docker.create_network(NetworkCreateRequest {
+            name: self.name(name),
+            labels: Some(self.labels()),
+            ..Default::default()
+        }))
+        .expect("create the network")
+        .id
+    }
+
+    /// Makes an image out of a container and returns its name.
+    pub fn image(&self, name: &str, container: &str) -> String {
+        let repository = format!("localhost/{}", self.name(name));
+        let options = CommitContainerOptionsBuilder::default()
+            .container(container)
+            .repo(&repository)
+            .tag("1")
+            .build();
+        let config = ContainerConfig {
+            labels: Some(self.labels()),
+            ..Default::default()
+        };
+        self.block_on(self.docker.commit_container(options, config))
+            .expect("create the image");
+        format!("{repository}:1")
+    }
+
+    /// Creates a container that uses a volume and a network, by name.
+    pub fn create_with(&self, name: &str, volume: &str, network: &str) -> String {
+        self.create_from(
+            name,
+            &["true"],
+            HostConfig {
+                binds: Some(vec![format!("{volume}:/data")]),
+                network_mode: Some(network.to_owned()),
+                ..Default::default()
+            },
+            None,
+        )
+    }
+
     /// Creates a container without starting it, and returns its id. The image,
     /// from `TOMIS_TEST_IMAGE`, must be present and contain `sh`.
     pub fn create(&self, name: &str, command: &[&str], port: Option<u16>) -> String {
-        let image = std::env::var("TOMIS_TEST_IMAGE")
-            .unwrap_or_else(|_| "docker.io/library/alpine:3".to_owned());
         let port = port.map(|port| format!("{port}/tcp"));
         let any_local_port = PortBinding {
             host_ip: Some("127.0.0.1".into()),
             host_port: None,
         };
+        let host = HostConfig {
+            port_bindings: port
+                .clone()
+                .map(|port| HashMap::from([(port, Some(vec![any_local_port]))])),
+            ..Default::default()
+        };
+        self.create_from(name, command, host, port)
+    }
+
+    fn create_from(
+        &self,
+        name: &str,
+        command: &[&str],
+        host: HostConfig,
+        port: Option<String>,
+    ) -> String {
+        let image = std::env::var("TOMIS_TEST_IMAGE")
+            .unwrap_or_else(|_| "docker.io/library/alpine:3".to_owned());
         let body = ContainerCreateBody {
             image: Some(image),
             cmd: Some(command.iter().map(|part| (*part).to_owned()).collect()),
-            labels: Some(HashMap::from([(LABEL.to_owned(), self.id.clone())])),
-            exposed_ports: port.clone().map(|port| vec![port]),
+            labels: Some(self.labels()),
+            exposed_ports: port.map(|port| vec![port]),
             stop_timeout: Some(1),
-            host_config: Some(HostConfig {
-                port_bindings: port.map(|port| HashMap::from([(port, Some(vec![any_local_port]))])),
-                ..Default::default()
-            }),
+            host_config: Some(host),
             ..Default::default()
         };
         let options = CreateContainerOptionsBuilder::default()
@@ -156,14 +233,44 @@ impl Sandbox {
             .all(true)
             .filters(&filters)
             .build();
+        // Checked again here, so a filter an engine ignores can't widen it.
+        let ours = |labels: &HashMap<String, String>| labels.get(LABEL) == Some(&self.id);
         for container in self.docker.list_containers(Some(options)).await? {
-            // Checked again here, so a filter an engine ignores can't widen it.
-            let ours = container
-                .labels
-                .is_some_and(|labels| labels.get(LABEL) == Some(&self.id));
-            if let Some(id) = container.id.filter(|_| ours) {
+            let is_ours = container.labels.as_ref().is_some_and(ours);
+            if let Some(id) = container.id.filter(|_| is_ours) {
                 let options = RemoveContainerOptionsBuilder::default().force(true).build();
                 self.docker.remove_container(&id, Some(options)).await?;
+            }
+        }
+        let options = ListImagesOptionsBuilder::default()
+            .filters(&filters)
+            .build();
+        for image in self.docker.list_images(Some(options)).await? {
+            if ours(&image.labels) {
+                let options = RemoveImageOptionsBuilder::default().force(true).build();
+                self.docker
+                    .remove_image(&image.id, Some(options), None)
+                    .await?;
+            }
+        }
+        let options = ListVolumesOptionsBuilder::default()
+            .filters(&filters)
+            .build();
+        let volumes = self.docker.list_volumes(Some(options)).await?.volumes;
+        for volume in volumes.unwrap_or_default() {
+            if ours(&volume.labels) {
+                self.docker
+                    .remove_volume(&volume.name, None::<RemoveVolumeOptions>)
+                    .await?;
+            }
+        }
+        let options = ListNetworksOptionsBuilder::default()
+            .filters(&filters)
+            .build();
+        for network in self.docker.list_networks(Some(options)).await? {
+            let is_ours = network.labels.as_ref().is_some_and(ours);
+            if let Some(id) = network.id.filter(|_| is_ours) {
+                self.docker.remove_network(&id).await?;
             }
         }
         Ok(())
@@ -183,7 +290,7 @@ impl Drop for Sandbox {
             tokio::time::timeout(Duration::from_secs(30), self.clean_up()).await
         });
         if !matches!(cleaned, Ok(Ok(()))) {
-            eprintln!("containers labelled {LABEL}={} are left over", self.id);
+            eprintln!("things labelled {LABEL}={} are left over", self.id);
         }
     }
 }

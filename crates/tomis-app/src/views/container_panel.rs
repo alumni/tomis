@@ -6,7 +6,6 @@ use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
@@ -14,17 +13,18 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable as _, Render, SharedString,
-    Subscription, Task, Window, div, px,
+    Subscription, Task, Window, div,
 };
 use tomis_engine::model::{Container, short_id};
 use tomis_engine::{ContainerAction, ContainerDetails, Engine};
 
 use super::container_actions;
-use super::container_table::{state_mark, state_text};
+use super::containers::{state_mark, state_text};
+use super::facts;
 use super::logs::LogView;
 use super::shell::Shell;
 use crate::stores::EngineStore;
-use crate::{runtime, time};
+use crate::{format, runtime};
 
 /// Offered as buttons. The rest is in the menu next to them.
 const BUTTONS: &[ContainerAction] = &[
@@ -278,14 +278,7 @@ impl ContainerPanel {
 
     fn overview(&self, cx: &App) -> AnyElement {
         let Some(details) = &self.details else {
-            return notice("Loading…", cx);
-        };
-        let or_dash = |text: &str| -> SharedString {
-            if text.is_empty() {
-                "–".into()
-            } else {
-                text.to_owned().into()
-            }
+            return facts::notice("Loading…", cx);
         };
         let id = h_flex()
             .gap_1()
@@ -301,22 +294,24 @@ impl ContainerPanel {
         let words: Vec<_> = details.command.split_whitespace().collect();
         let command = div()
             .line_clamp(3)
-            .child(or_dash(&words.join(" ")))
+            .child(facts::or_dash(&words.join(" ")))
             .into_any_element();
-        let mut facts = DescriptionList::horizontal()
-            .columns(2)
-            .small()
+        let mut list = DescriptionList::horizontal()
             .item("ID", id, 1)
-            .item("Image", or_dash(&details.image), 1)
+            .item("Image", facts::or_dash(&details.image), 1)
             .item("Command", command, 2)
-            .item("Created", time::local(&details.created), 1)
-            .item("Started", or_dash(&time::local(&details.started)), 1)
-            .item("Ports", or_dash(&self.container.ports_label()), 1);
+            .item("Created", format::local(&details.created), 1)
+            .item(
+                "Started",
+                facts::or_dash(&format::local(&details.started)),
+                1,
+            )
+            .item("Ports", facts::or_dash(&self.container.ports_label()), 1);
         if !details.finished.is_empty() {
-            facts = facts.item("Finished", time::local(&details.finished), 1);
+            list = list.item("Finished", format::local(&details.finished), 1);
         }
         if let Some(code) = details.exit_code {
-            facts = facts.item("Exit code", code.to_string(), 1);
+            list = list.item("Exit code", code.to_string(), 1);
         }
         for (label, value) in [
             ("Error", &details.error),
@@ -326,35 +321,28 @@ impl ContainerPanel {
             ("User", &details.user),
         ] {
             if !value.is_empty() {
-                facts = facts.item(label, value.clone(), 1);
+                list = list.item(label, value.clone(), 1);
             }
         }
         if let Some(project) = &self.container.compose_project {
-            facts = facts.item("Project", project.clone(), 1);
+            list = list.item("Project", project.clone(), 1);
         }
         let mounts = details.mounts.iter().map(|mount| {
             let access = if mount.read_only { " (read-only)" } else { "" };
             (mount.target.clone(), format!("{}{access}", mount.source))
         });
-        let networks = details
-            .networks
-            .iter()
-            .map(|network| (network.name.clone(), or_dash(&network.address).to_string()));
-        v_flex()
-            .id("overview")
-            .size_full()
-            .overflow_y_scrollbar()
-            .child(
-                v_flex()
-                    .p_4()
-                    .gap_4()
-                    .text_sm()
-                    .child(facts)
-                    .children(section("Mounts", mounts.collect(), cx))
-                    .children(section("Networks", networks.collect(), cx))
-                    .children(section("Environment", details.environment.clone(), cx)),
+        let networks = details.networks.iter().map(|network| {
+            (
+                network.name.clone(),
+                facts::or_dash(&network.address).to_string(),
             )
-            .into_any_element()
+        });
+        let sections = vec![
+            ("Mounts", mounts.collect()),
+            ("Networks", networks.collect()),
+            ("Environment", details.environment.clone()),
+        ];
+        facts::page(list, sections, cx)
     }
 
     fn terminal(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -414,38 +402,6 @@ impl ContainerPanel {
     }
 }
 
-fn notice(text: &'static str, cx: &App) -> AnyElement {
-    div()
-        .p_4()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(text)
-        .into_any_element()
-}
-
-/// A titled list of names and values, or nothing if there are none.
-fn section(title: &'static str, rows: Vec<(String, String)>, cx: &App) -> Option<impl IntoElement> {
-    (!rows.is_empty()).then(|| {
-        v_flex()
-            .gap_1()
-            .text_sm()
-            .child(div().font_semibold().child(title))
-            .children(rows.into_iter().map(|(name, value)| {
-                h_flex()
-                    .items_start()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(240.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(name),
-                    )
-                    .child(div().flex_1().min_w_0().child(value))
-            }))
-    })
-}
-
 impl Render for ContainerPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
@@ -453,15 +409,7 @@ impl Render for ContainerPanel {
             .bg(cx.theme().background)
             .child(self.header(cx))
             .child(self.tabs(cx))
-            .children(self.error.clone().map(|error| {
-                div()
-                    .flex_none()
-                    .px_4()
-                    .py_1()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(error)
-            }))
+            .children(self.error.clone().map(|error| facts::error(error, cx)))
             .child(div().flex_1().min_h_0().child(self.content(cx)))
     }
 }

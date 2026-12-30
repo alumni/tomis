@@ -86,6 +86,9 @@ pub struct Container {
     pub ports: Vec<Port>,
     pub created: i64,
     pub compose_project: Option<String>,
+    pub image_id: String,
+    pub volumes: Vec<String>,
+    pub networks: Vec<String>,
 }
 
 impl Container {
@@ -122,6 +125,23 @@ impl From<ContainerSummary> for Container {
             status,
             ports: ports(summary.ports.unwrap_or_default()),
             created: summary.created.unwrap_or_default(),
+            image_id: summary.image_id.unwrap_or_default(),
+            volumes: summary
+                .mounts
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|mount| mount.name.filter(|name| !name.is_empty()))
+                .collect(),
+            networks: summary
+                .network_settings
+                .and_then(|settings| settings.networks)
+                .map(|networks| {
+                    let mut names: Vec<_> = networks.into_keys().collect();
+                    // They come in no particular order.
+                    names.sort();
+                    names
+                })
+                .unwrap_or_default(),
             compose_project: summary
                 .labels
                 .and_then(|mut labels| labels.remove(COMPOSE_PROJECT_LABEL)),

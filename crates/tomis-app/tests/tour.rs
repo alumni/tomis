@@ -220,6 +220,106 @@ fn reconnect(sandbox: &Sandbox) {
     relay.stop();
 }
 
+/// Looks at images, volumes and networks, and removes what the tour made.
+fn resources(sandbox: &Sandbox) {
+    let volume = sandbox.volume("data");
+    let network = sandbox.name("net");
+    sandbox.network("net");
+    let user = sandbox.create_with("user", &volume, &network);
+    let image = sandbox.image("app", &user);
+    let mut tour = Tour::start(Environment::current());
+
+    tour.click_label("Images");
+    tour.click_label(&image);
+    tour.wait_for_label("Remove");
+    tour.pause();
+    tour.save("images");
+    tour.click("remove-resource");
+    tour.click("ok");
+    tour.wait_for("the image to go", |window, _| {
+        window.find_all_by_label(&image).is_empty()
+    });
+
+    // A download that can't work says why, until it's dismissed.
+    tour.click("pull-image");
+    tour.pause();
+    tour.update(|window, cx| {
+        window.input("docker.io/library/busybox:no-such-version", cx);
+    });
+    tour.save("pull");
+    tour.click("ok");
+    tour.click_label("Dismiss");
+    tour.wait_for("the failure to go", |window, _| {
+        window.find_all_by_label("Dismiss").is_empty()
+    });
+
+    // What a container uses can't be removed.
+    tour.click_label("Volumes");
+    tour.click_label(&volume);
+    tour.pause();
+    tour.save("volumes");
+    tour.update(|window, _| {
+        assert_eq!(window.find("remove-resource").disabled(), Some(true));
+    });
+    tour.click_label("Networks");
+    tour.click_label(&network);
+    tour.pause();
+    tour.save("networks");
+    tour.update(|window, _| {
+        assert_eq!(window.find("remove-resource").disabled(), Some(true));
+    });
+    sandbox
+        .block_on(sandbox.engine().remove_container(&user, false))
+        .expect("remove the container");
+    tour.click("remove-resource");
+    tour.click("ok");
+    tour.wait_for("the network to go", |window, _| {
+        window.find_all_by_label(&network).is_empty()
+    });
+
+    tour.click_label("Volumes");
+    // The last dialog must have faded, or it takes the click.
+    tour.pause();
+    tour.click("remove-unused");
+    tour.wait_for("the confirmation", |window, _| {
+        window.try_find("ok").is_some()
+    });
+    tour.click("include-named");
+    tour.pause();
+    tour.save("unused");
+    // This removes everything unused, so only where nothing is worth keeping.
+    if std::env::var_os("TOMIS_TEST_DISPOSABLE").is_some() {
+        tour.click("ok");
+        tour.wait_for("the volume to go", |window, _| {
+            window.find_all_by_label(&volume).is_empty()
+        });
+    } else {
+        tour.click("cancel");
+        tour.pause();
+        let target = tomis_engine::Target::Volume(volume);
+        let kept = sandbox.block_on(sandbox.engine().details(&target));
+        assert!(kept.is_ok(), "cancelling must not remove anything");
+    }
+}
+
+/// Shows a real download, then stops it. The image must not be here yet.
+fn pull(image: &str) {
+    let mut tour = Tour::start(Environment::current());
+    tour.click_label("Images");
+    tour.click("pull-image");
+    tour.pause();
+    tour.update(|window, cx| window.input(image, cx));
+    tour.click("ok");
+    for _ in 0..4 {
+        tour.pause();
+    }
+    tour.save("pulling");
+    tour.click_label("Stop");
+    tour.wait_for("the download to stop", |window, _| {
+        window.find_all_by_label("Stop").is_empty()
+    });
+}
+
 /// What it looks like without an engine. Only works where there is none.
 fn without_engine() {
     let mut tour = Tour::start(Environment::current());
@@ -235,10 +335,14 @@ exec sleep 600
 ";
 
 fn main() {
-    if std::env::args().any(|argument| argument == "without-engine") {
-        return without_engine();
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["without-engine"] => return without_engine(),
+        ["pull", image] => return pull(image),
+        _ => {}
     }
     let sandbox = Sandbox::new();
+    resources(&sandbox);
     let web = sandbox.run_script("web", LOGS, Some(80));
     let created = sandbox.create("created", &["true"], None);
     let web_name = sandbox.name("web");

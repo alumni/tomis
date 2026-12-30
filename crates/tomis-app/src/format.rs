@@ -1,4 +1,4 @@
-//! Puts times the way people read them.
+//! Puts times and sizes the way people read them.
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -38,6 +38,27 @@ pub fn ago(then: i64, now: i64) -> String {
     format!("{count} {unit}{plural} ago")
 }
 
+pub fn size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    let mut unit = "B";
+    for larger in ["kB", "MB", "GB", "TB"] {
+        // Rounds up to the next unit instead of showing "1000 kB".
+        if value < 999.5 {
+            break;
+        }
+        value /= 1000.;
+        unit = larger;
+    }
+    // Three digits say enough.
+    let decimals = match value {
+        _ if unit == "B" => 0,
+        ..9.995 => 2,
+        ..99.95 => 1,
+        _ => 0,
+    };
+    format!("{value:.decimals$} {unit}")
+}
+
 pub fn now() -> i64 {
     Timestamp::now().as_second()
 }
@@ -60,6 +81,17 @@ mod tests {
             "2026-12-30 01:12:44"
         );
         assert_eq!(in_zone("soon", zone()), "soon");
+    }
+
+    #[test]
+    fn sizes_have_three_digits() {
+        assert_eq!(size(0), "0 B");
+        assert_eq!(size(999), "999 B");
+        assert_eq!(size(1_000), "1.00 kB");
+        assert_eq!(size(12_345), "12.3 kB");
+        assert_eq!(size(999_900), "1.00 MB");
+        assert_eq!(size(165_432_100), "165 MB");
+        assert_eq!(size(2_500_000_000_000_000), "2500 TB");
     }
 
     #[test]

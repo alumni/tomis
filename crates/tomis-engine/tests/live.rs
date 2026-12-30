@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use tokio::io::AsyncWriteExt as _;
 use tomis_engine::model::ContainerState;
-use tomis_engine::{ContainerAction, Error};
+use tomis_engine::{Change, ContainerAction, Error, Target};
 use tomis_testing::Sandbox;
 
 #[test]
@@ -37,16 +37,24 @@ fn containers_are_listed_with_their_state_and_ports() {
 #[ignore = "needs a container engine"]
 fn starting_a_container_is_reported_as_a_change() {
     let sandbox = Sandbox::new();
-    let mut changes = Box::pin(sandbox.engine().container_changes());
+    let mut changes = Box::pin(sandbox.engine().changes());
     // The subscription starts with the first poll, so poll while creating.
-    let change = sandbox.spawn(async move { changes.next().await });
+    // Other tests change things at the same time.
+    let change = sandbox.spawn(async move {
+        while let Some(change) = changes.next().await {
+            if change.expect("events") == Change::Containers {
+                return true;
+            }
+        }
+        false
+    });
     std::thread::sleep(Duration::from_millis(500));
     sandbox.run("noticed", None);
     let change = sandbox
         .block_on(async { tokio::time::timeout(Duration::from_secs(10), change).await })
         .expect("a change within 10 seconds")
         .expect("the listener doesn't panic");
-    assert!(matches!(change, Some(Ok(()))));
+    assert!(change);
 }
 
 #[test]
@@ -201,4 +209,110 @@ fn details_describe_the_container() {
     assert!(details.environment.iter().any(|(name, _)| name == "PATH"));
     assert!(!details.networks.is_empty());
     serde_json::from_str::<serde_json::Value>(&details.json).expect("valid JSON");
+}
+
+#[test]
+#[ignore = "needs a container engine"]
+fn images_volumes_and_networks_are_listed_and_removed() {
+    let sandbox = Sandbox::new();
+    let volume = sandbox.volume("data");
+    let network = sandbox.network("net");
+    let user = sandbox.create_with("user", &volume, &sandbox.name("net"));
+    let image = sandbox.image("image", &user);
+    let engine = sandbox.engine();
+
+    let (containers, images, volumes, networks) = sandbox.block_on(async {
+        (
+            engine.containers().await.expect("list containers"),
+            engine.images().await.expect("list images"),
+            engine.volumes().await.expect("list volumes"),
+            engine.networks().await.expect("list networks"),
+        )
+    });
+    let image = images
+        .iter()
+        .find(|listed| listed.name() == image)
+        .expect("the image is listed");
+    assert!(image.size > 0);
+    let volume = volumes
+        .iter()
+        .find(|listed| listed.name == volume)
+        .expect("the volume is listed");
+    assert!(!volume.is_unnamed());
+    let network = networks
+        .iter()
+        .find(|listed| listed.id == network)
+        .expect("the network is listed");
+    assert!(!network.is_built_in());
+    assert!(!network.subnets.is_empty());
+    assert!(networks.iter().any(|network| network.is_built_in()));
+
+    // The container says what it uses, which is how the app knows.
+    let container = containers.iter().find(|container| container.id == user);
+    let container = container.expect("the container is listed");
+    assert_eq!(container.volumes, [volume.name.as_str()]);
+    assert_eq!(container.networks, [network.name.as_str()]);
+    let its_image = images.iter().find(|image| {
+        image
+            .id
+            .ends_with(container.image_id.trim_start_matches("sha256:"))
+    });
+    assert!(its_image.is_some(), "{}", container.image_id);
+
+    let targets = [image.target(), volume.target(), network.target()];
+    sandbox.block_on(async {
+        for target in &targets {
+            let details = engine.details(target).await.expect("details");
+            assert!(!details.facts.is_empty());
+            serde_json::from_str::<serde_json::Value>(&details.json).expect("valid JSON");
+        }
+        // What a container uses stays.
+        for target in &targets[1..] {
+            assert!(engine.remove(target).await.is_err(), "{target:?}");
+        }
+        engine
+            .remove_container(&user, false)
+            .await
+            .expect("remove the container");
+        for target in &targets {
+            engine.remove(target).await.expect("remove");
+            assert!(
+                engine.details(target).await.is_err(),
+                "{target:?} is still there"
+            );
+        }
+    });
+}
+
+/// Small, and a version so old that hardly anyone has it.
+const TO_PULL: &str = "docker.io/library/busybox:1.35.0-musl";
+
+#[test]
+#[ignore = "needs a container engine and the internet"]
+fn pulling_reports_progress_and_brings_the_image() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    let target = Target::Image(TO_PULL.to_owned());
+    sandbox.block_on(async {
+        if engine.details(&target).await.is_ok() {
+            eprintln!("{TO_PULL} is already here and isn't ours to remove; skipped");
+            return;
+        }
+        let mut progress = Box::pin(engine.pull(TO_PULL));
+        let mut last = None;
+        while let Some(step) = progress.next().await {
+            last = Some(step.expect("pull"));
+        }
+        let last = last.expect("some progress");
+        assert!(!last.layers.is_empty(), "{last:?}");
+        engine.details(&target).await.expect("the image is here");
+        engine.remove(&target).await.expect("remove it again");
+
+        let mut missing = Box::pin(engine.pull("docker.io/library/busybox:no-such-version"));
+        let mut failed = false;
+        while let Some(step) = missing.next().await {
+            failed |= step.is_err();
+        }
+        assert!(failed, "a version that doesn't exist must be an error");
+    });
 }

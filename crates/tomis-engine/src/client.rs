@@ -6,10 +6,12 @@ use std::time::Duration;
 
 use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions, StartExecResults};
-use bollard::models::SystemVersion;
+use bollard::models::{EventMessageTypeEnum, SystemVersion};
 use bollard::query_parameters::{
-    EventsOptionsBuilder, ListContainersOptionsBuilder, LogsOptionsBuilder,
-    RemoveContainerOptionsBuilder,
+    CreateImageOptionsBuilder, EventsOptionsBuilder, InspectImageOptions,
+    ListContainersOptionsBuilder, ListImagesOptions, ListNetworksOptions, ListVolumesOptions,
+    LogsOptionsBuilder, RemoveContainerOptionsBuilder, RemoveImageOptionsBuilder,
+    RemoveVolumeOptions,
 };
 use bollard::{API_DEFAULT_VERSION, ClientVersion, Docker};
 use futures::{Stream, StreamExt as _, TryStreamExt as _};
@@ -19,6 +21,8 @@ use crate::details::ContainerDetails;
 use crate::discovery::Endpoint;
 use crate::logs::{LineSplitter, LogLine};
 use crate::model::{Container, ContainerState};
+use crate::pull::{PullProgress, with_tag};
+use crate::resources::{Details, Image, Network, Target, Volume};
 use crate::{Error, Result};
 
 const TIMEOUT_SECONDS: u64 = 120;
@@ -78,6 +82,15 @@ impl ContainerAction {
             Self::Kill => matches!(state, S::Running | S::Paused | S::Restarting | S::Stopping),
         }
     }
+}
+
+/// A kind of thing that changed on the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Change {
+    Containers,
+    Images,
+    Volumes,
+    Networks,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,6 +169,85 @@ impl Engine {
         Ok(summaries.into_iter().map(Container::from).collect())
     }
 
+    pub async fn images(&self) -> Result<Vec<Image>> {
+        let summaries = self.docker.list_images(None::<ListImagesOptions>).await?;
+        Ok(summaries.into_iter().flat_map(Image::list).collect())
+    }
+
+    pub async fn volumes(&self) -> Result<Vec<Volume>> {
+        let response = self.docker.list_volumes(None::<ListVolumesOptions>).await?;
+        let volumes = response.volumes.unwrap_or_default();
+        Ok(volumes.into_iter().map(Volume::from).collect())
+    }
+
+    pub async fn networks(&self) -> Result<Vec<Network>> {
+        let networks = self
+            .docker
+            .list_networks(None::<ListNetworksOptions>)
+            .await?;
+        Ok(networks.into_iter().map(Network::from).collect())
+    }
+
+    /// Removes something no container uses, and fails for the rest.
+    pub async fn remove(&self, target: &Target) -> Result<()> {
+        match target {
+            Target::Image(name) => {
+                let options = RemoveImageOptionsBuilder::default().build();
+                self.docker.remove_image(name, Some(options), None).await?;
+            }
+            Target::Volume(name) => {
+                self.docker
+                    .remove_volume(name, None::<RemoveVolumeOptions>)
+                    .await?
+            }
+            Target::Network(name) => {
+                // Engines only look at running containers here, and stopped
+                // ones could never start again.
+                let users: Vec<_> = self
+                    .containers()
+                    .await?
+                    .into_iter()
+                    .filter(|container| container.networks.contains(name))
+                    .map(|container| container.name)
+                    .collect();
+                if !users.is_empty() {
+                    return Err(Error::InUse(users));
+                }
+                self.docker.remove_network(name).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn details(&self, target: &Target) -> Result<Details> {
+        Ok(match target {
+            Target::Image(name) => self
+                .docker
+                .inspect_image(name, None::<InspectImageOptions>)
+                .await?
+                .into(),
+            Target::Volume(name) => self.docker.inspect_volume(name).await?.into(),
+            Target::Network(name) => self.docker.inspect_network(name, None).await?.into(),
+        })
+    }
+
+    /// Downloads an image. Yields everything known so far whenever there's
+    /// news, and ends once the image is there. Dropping it stops the download.
+    pub fn pull(&self, reference: &str) -> impl Stream<Item = Result<PullProgress>> + Send + use<> {
+        let options = CreateImageOptionsBuilder::default()
+            .from_image(&with_tag(reference))
+            .build();
+        self.docker
+            .create_image(Some(options), None, None)
+            .map_err(Error::from)
+            .scan(PullProgress::default(), |progress, info| {
+                let result = info
+                    .and_then(|info| progress.update(info))
+                    .map(|()| progress.clone());
+                futures::future::ready(Some(result))
+            })
+    }
+
     pub async fn run_action(&self, container: &str, action: ContainerAction) -> Result<()> {
         let docker = &self.docker;
         match action {
@@ -217,14 +309,23 @@ impl Engine {
             .try_filter(|lines| futures::future::ready(!lines.is_empty()))
     }
 
-    /// Yields whenever containers changed. Ends when the connection is lost.
-    pub fn container_changes(&self) -> impl Stream<Item = Result<()>> + Send + use<> {
-        let filters = HashMap::from([("type".to_owned(), vec!["container".to_owned()])]);
+    /// Yields whenever something changed. Ends when the connection is lost.
+    pub fn changes(&self) -> impl Stream<Item = Result<Change>> + Send + use<> {
+        let kinds = ["container", "image", "volume", "network"].map(str::to_owned);
+        let filters = HashMap::from([("type".to_owned(), kinds.into())]);
         let options = EventsOptionsBuilder::default().filters(&filters).build();
         self.docker
             .events(Some(options))
-            .map_ok(|_| ())
             .map_err(Error::from)
+            .try_filter_map(|event| {
+                futures::future::ok(match event.typ {
+                    Some(EventMessageTypeEnum::CONTAINER) => Some(Change::Containers),
+                    Some(EventMessageTypeEnum::IMAGE) => Some(Change::Images),
+                    Some(EventMessageTypeEnum::VOLUME) => Some(Change::Volumes),
+                    Some(EventMessageTypeEnum::NETWORK) => Some(Change::Networks),
+                    _ => None,
+                })
+            })
     }
 
     /// Opens an interactive shell in a running container.

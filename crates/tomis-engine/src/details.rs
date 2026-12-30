@@ -2,6 +2,8 @@
 
 use bollard::models::{ContainerInspectResponse, HealthStatusEnum, RestartPolicy};
 
+use crate::resources::pairs;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Mount {
     /// A volume's name, or a path on the host.
@@ -89,15 +91,7 @@ impl From<ContainerInspectResponse> for ContainerDetails {
                 .unwrap_or_default(),
             working_folder: config.working_dir.unwrap_or_default(),
             user: config.user.unwrap_or_default(),
-            environment: config
-                .env
-                .unwrap_or_default()
-                .into_iter()
-                .map(|entry| match entry.split_once('=') {
-                    Some((name, value)) => (name.to_owned(), value.to_owned()),
-                    None => (entry, String::new()),
-                })
-                .collect(),
+            environment: pairs(config.env.unwrap_or_default()),
             mounts: response
                 .mounts
                 .unwrap_or_default()

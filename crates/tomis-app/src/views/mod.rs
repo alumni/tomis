@@ -1,7 +1,11 @@
 mod container_actions;
 mod container_panel;
-mod container_table;
+mod containers;
+mod facts;
+mod list;
 mod logs;
+mod pulls;
+mod resources;
 mod shell;
 mod workspace;
 
