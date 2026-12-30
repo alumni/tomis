@@ -5,10 +5,12 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, Render, SharedString, Subscription, Window, div, px};
+use gpui_kit::{
+    AnyElement, Context, Decorations, Entity, Render, SharedString, Subscription, Window, div, px,
+};
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Advice, Engine, EngineKind, machine};
 
@@ -283,8 +285,15 @@ fn unavailable(advice: &[Advice], cx: &Context<Workspace>) -> AnyElement {
         .into_any_element()
 }
 
+/// Some desktops, such as GNOME on Wayland, leave the title bar and its buttons to
+/// the app. Where the system draws them, this is nothing.
+fn title_bar(window: &Window) -> Option<TitleBar> {
+    matches!(window.window_decorations(), Decorations::Client { .. })
+        .then(|| TitleBar::new().child(crate::APP_NAME))
+}
+
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx);
         let connection = store.connection();
         let trouble: Option<SharedString> = match connection {
@@ -304,11 +313,10 @@ impl Render for Workspace {
             }
             _ => self.content(),
         };
-        h_flex()
-            .size_full()
+        let body = h_flex()
+            .flex_1()
+            .min_h_0()
             .items_stretch()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
             .child(self.sidebar(cx))
             .child(
                 v_flex()
@@ -324,6 +332,46 @@ impl Render for Workspace {
                             .child(trouble)
                     }))
                     .child(div().flex_1().min_h_0().child(content)),
-            )
+            );
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .children(title_bar(window))
+            .child(body)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{TestAppContext, Tiling};
+
+    use super::*;
+
+    struct Titled;
+
+    impl Render for Titled {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().children(title_bar(window))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn window_buttons_are_drawn_only_when_the_desktop_does_not(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|_, _| Titled).into();
+        let mut has_buttons = |decorations| {
+            cx.simulate_window_decorations_change(window, decorations);
+            cx.update_window(window, |_, window, cx| {
+                window.refresh();
+                window.render_frame(cx);
+                ["minimize", "maximize", "close"].map(|id| window.try_find(id).is_some())
+            })
+            .expect("the window is open")
+        };
+        let tiling = Tiling::default();
+        assert_eq!(has_buttons(Decorations::Client { tiling }), [true; 3]);
+        assert_eq!(has_buttons(Decorations::Server), [false; 3]);
     }
 }
