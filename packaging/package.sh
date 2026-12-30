@@ -44,4 +44,7 @@ if [ "$(uname -s)" = Linux ]; then
     README.md LICENSE-MIT LICENSE-APACHE target/licenses/THIRD-PARTY-LICENSES.txt
   tar --create --gzip --owner=0 --group=0 --directory target/tarball \
     --file "dist/$name.tar.gz" "$name"
+
+  # Only Arch Linux and its relatives have this. CI uses a container.
+  if command -v makepkg > /dev/null; then packaging/pacman.sh; fi
 fi

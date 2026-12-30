@@ -33,6 +33,7 @@ Tomis needs a graphics driver with Vulkan, and Ubuntu 24.04, Debian 13 or
 anything as recent.
 
 - **Debian and Ubuntu:** `sudo apt install ./tomis_*.deb`
+- **Arch Linux (x64):** `sudo pacman -U tomis-*.pkg.tar.zst`
 - **AppImage:** make it executable with `chmod +x tomis_*.AppImage`, and run it.
 - **Anything else:** unpack the archive into your home folder with
   `tar xzf tomis_*.tar.gz --strip-components=1 -C ~/.local`
@@ -61,7 +62,8 @@ system libraries.
     cargo run -p tomis
 
 `packaging/package.sh` builds the installers for the system it runs on. It needs
-Python 3 and `cargo install cargo-packager --version 0.11.8 --locked`.
+Python 3 and `cargo install cargo-packager --version 0.11.8 --locked`. The Arch
+Linux package is only built where there's `makepkg`.
 
 ## Testing
 

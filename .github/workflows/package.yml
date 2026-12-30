@@ -42,12 +42,27 @@ jobs:
           sleep 15
           kill -0 "$pid"
           kill "$pid"
+      # Arch Linux itself is x64 only.
+      - name: The Arch Linux package installs, and its app starts and stays up
+        if: matrix.target == 'linux-x64'
+        run: |
+          docker run --rm --volume "$PWD:/tomis" --workdir /tomis \
+            ghcr.io/archlinux/archlinux:base-devel bash -euxc '
+              pacman -Syu --noconfirm vulkan-swrast xorg-server-xvfb
+              useradd --uid "$(stat --format %u .)" builder
+              runuser -u builder packaging/pacman.sh
+              pacman -U --noconfirm dist/*.pkg.tar.zst
+              status=0
+              timeout 15 xvfb-run -a tomis || status=$?
+              [ "$status" = 124 ]
+            '
       - uses: actions/upload-artifact@v7
         with:
           name: tomis-${{ matrix.target }}
           path: |
             dist/*.deb
             dist/*.AppImage
+            dist/*.pkg.tar.zst
             dist/*.tar.gz
             dist/*.exe
             dist/*.dmg

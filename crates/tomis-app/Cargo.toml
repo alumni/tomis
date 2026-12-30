@@ -5,29 +5,6 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[dependencies]
-futures.workspace = true
-gpui-kit.workspace = true
-jiff.workspace = true
-tokio.workspace = true
-tomis-engine.workspace = true
-tomis-terminal.workspace = true
-
-[features]
-# Lets tests and tools control the running app. Never enabled in releases.
-driver = ["gpui-kit/driver"]
-
-[dev-dependencies]
-gpui-kit = { workspace = true, features = ["test-support"] }
-tomis-testing.workspace = true
-
-# Drives the real UI against a real engine and draws it offscreen. Needs an
-# engine and a GPU (or a software Vulkan driver), so it's run by name.
-[[test]]
-name = "tour"
-harness = false
-test = false
-
 [package.metadata.packager]
 product-name = "Tomis"
 identifier = "io.github.alumni.tomis"
@@ -64,3 +41,26 @@ desktop-template = "../../packaging/tomis.desktop"
 minimum-system-version = "12.0"
 # "-" signs the app for this machine only, which arm64 Macs insist on.
 signing-identity = "-"
+
+[dependencies]
+futures.workspace = true
+gpui-kit.workspace = true
+jiff.workspace = true
+tokio.workspace = true
+tomis-engine.workspace = true
+tomis-terminal.workspace = true
+
+[features]
+# Lets tests and tools control the running app. Never enabled in releases.
+driver = ["gpui-kit/driver"]
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+tomis-testing.workspace = true
+
+# Drives the real UI against a real engine and draws it offscreen. Needs an
+# engine and a GPU (or a software Vulkan driver), so it's run by name.
+[[test]]
+name = "tour"
+harness = false
+test = false

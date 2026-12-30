@@ -1,0 +1,44 @@
+# Wraps what package.sh has already built, so this compiles nothing.
+# Run it with packaging/pacman.sh.
+
+_version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$startdir/../Cargo.toml" | head -1)
+
+pkgname=tomis
+# A hyphen isn't allowed, and without it 0.2.0beta.1 still sorts before 0.2.0.
+pkgver=${_version//-/}
+pkgrel=1
+pkgdesc='Manage Docker and Podman containers'
+arch=(x86_64 aarch64)
+url='https://github.com/alumni/tomis'
+license=('MIT OR Apache-2.0')
+# The Vulkan and Wayland libraries are opened at run time, so tools that read
+# the binary don't list them.
+# Tomis stops at once if it finds none of the fonts it knows. DejaVu is one, but
+# not everything that provides ttf-font is.
+depends=(
+  glibc
+  hicolor-icon-theme
+  libgcc
+  libxcb
+  libxkbcommon
+  libxkbcommon-x11
+  ttf-dejavu
+  vulkan-driver
+  vulkan-icd-loader
+  wayland
+)
+optdepends=(
+  'docker: an engine to manage'
+  'docker-compose: bring Compose projects up and down with Docker'
+  'podman: an engine to manage'
+  'podman-compose: bring Compose projects up and down with Podman'
+)
+# Cargo strips the app.
+options=(!strip !debug)
+
+package() {
+  install -d "$pkgdir/usr"
+  cp -r "$startdir/../target/tarball/tomis_${_version}_$CARCH/." "$pkgdir/usr"
+  install -d "$pkgdir/usr/share/licenses/$pkgname"
+  mv "$pkgdir/usr/share/doc/$pkgname/"*LICENSE* "$pkgdir/usr/share/licenses/$pkgname"
+}
