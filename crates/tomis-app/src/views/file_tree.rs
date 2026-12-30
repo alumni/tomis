@@ -1,4 +1,4 @@
-//! Files of an image in their folders, such as those a step of its build
+//! Files of an image or a volume in their folders, such as those a step of its build
 //! changed.
 
 use std::cmp::Reverse;
@@ -8,7 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Hsla, Role, SharedString, TestSupportExt as _, div, px};
-use tomis_engine::{FileChange, FileChangeKind, ImageFile};
+use tomis_engine::{FileChange, FileChangeKind, StoredFile};
 
 use crate::format;
 
@@ -60,7 +60,7 @@ impl FileTree {
     }
 
     /// Everything that's there in the end.
-    pub fn of_files(files: Vec<ImageFile>) -> Self {
+    pub fn of_files(files: Vec<StoredFile>) -> Self {
         let mut tree = Self::default();
         let mut known = HashMap::new();
         for file in files {
@@ -69,7 +69,7 @@ impl FileTree {
             node.is_folder = file.is_folder;
             node.size = file.size;
             // What's in a folder can come from many steps.
-            node.step = (!file.is_folder).then_some(file.step);
+            node.step = file.step.filter(|_| !file.is_folder);
         }
         tree.finish()
     }
@@ -132,6 +132,10 @@ impl FileTree {
 
     pub fn has_children(&self, index: usize) -> bool {
         !self.nodes[index].children.is_empty()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
     }
 
     /// How many there are, without the folders.
@@ -343,11 +347,11 @@ mod tests {
 
     #[test]
     fn a_finished_image_tells_the_step_of_its_files_but_not_of_folders() {
-        let file = |path: &str, is_folder, size, step| ImageFile {
+        let file = |path: &str, is_folder, size, step| StoredFile {
             path: path.to_owned(),
             is_folder,
             size,
-            step,
+            step: Some(step),
         };
         let tree = FileTree::of_files(vec![
             file("etc", true, 0, 0),

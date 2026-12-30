@@ -536,8 +536,8 @@ fn layers_tell_which_files_they_changed() {
 
     let find = |path: &str| all.iter().find(|file| file.path == path);
     let added = find("made/file").expect("the new file");
-    assert_eq!((added.size, added.step), (6, files.len() - 1));
-    assert_eq!(find("bin/sh").map(|file| file.step), Some(0));
+    assert_eq!((added.size, added.step), (6, Some(files.len() - 1)));
+    assert_eq!(find("bin/sh").and_then(|file| file.step), Some(0));
     assert!(find("etc/group").is_none(), "it was deleted");
 
     let missing = "localhost/tomis-test-nothing:1";
@@ -546,6 +546,75 @@ fn layers_tell_which_files_they_changed() {
             .block_on(engine.image_files(missing, &AtomicU64::new(0)))
             .is_err()
     );
+}
+
+#[test]
+#[ignore = "needs a container engine"]
+fn a_volume_is_read_and_stays_as_it_is() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    let volume = sandbox.volume("data");
+    let empty = sandbox.volume("empty");
+    let script = "mkdir -p /data/a/b; echo hello > /data/a/b/file; ln -s file /data/a/b/link; \
+                  mkfifo /data/pipe";
+    sandbox.fill("fill", &volume, script);
+    let details = |volume: &str| {
+        let target = Target::Volume(volume.to_owned());
+        sandbox.block_on(engine.details(&target)).expect("details")
+    };
+    let before = [details(&volume), details(&empty)];
+
+    let read = AtomicU64::new(0);
+    let files = sandbox.block_on(engine.volume_files(&volume, &read));
+    let files = files.expect("read the volume");
+    let files: Vec<_> = files
+        .iter()
+        .map(|file| (file.path.as_str(), file.is_folder, file.size))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("a", true, 0),
+            ("a/b", true, 0),
+            ("a/b/file", false, 6),
+            ("a/b/link", false, 0),
+            ("pipe", false, 0)
+        ]
+    );
+    assert!(read.into_inner() > 0);
+    let nothing = sandbox.block_on(engine.volume_files(&empty, &AtomicU64::new(0)));
+    assert_eq!(nothing.expect("read the volume"), []);
+    // Stopped halfway, wherever that is.
+    for wait in [0, 20, 100, 200] {
+        sandbox.block_on(async {
+            let count = AtomicU64::new(0);
+            let reading = engine.volume_files(&volume, &count);
+            let _ = tokio::time::timeout(Duration::from_millis(wait), reading).await;
+        });
+    }
+
+    // What it needed for that goes away, and the volumes don't.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let containers = sandbox.block_on(engine.containers()).expect("containers");
+        let mut left = containers.iter().filter(|container| {
+            container.name.starts_with("tomis-reader-")
+                && [&volume, &empty]
+                    .iter()
+                    .any(|volume| container.volumes.contains(volume))
+        });
+        let Some(left) = left.next() else { break };
+        assert!(Instant::now() < deadline, "{} is still there", left.name);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!([details(&volume), details(&empty)], before);
+
+    // Looking for a volume that's gone doesn't bring it back.
+    let missing = sandbox.name("missing");
+    let result = sandbox.block_on(engine.volume_files(&missing, &AtomicU64::new(0)));
+    assert!(matches!(result, Err(Error::Engine { status: 404, .. })));
+    let volumes = sandbox.block_on(engine.volumes()).expect("volumes");
+    assert!(volumes.iter().all(|volume| volume.name != missing));
 }
 
 #[test]

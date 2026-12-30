@@ -16,6 +16,7 @@ use bollard::query_parameters::{
 };
 use bollard::{API_DEFAULT_VERSION, ClientVersion, Docker};
 use futures::{Stream, StreamExt as _, TryStreamExt as _};
+use hyper::body::Bytes;
 use tokio::io::AsyncWrite;
 
 use crate::create::NewContainer;
@@ -32,7 +33,7 @@ use crate::{Error, Result};
 
 const TIMEOUT_SECONDS: u64 = 120;
 /// Podman prepares the whole image before it sends the first byte.
-const EXPORT_TIMEOUT: Duration = Duration::from_secs(3600);
+pub(crate) const EXPORT_TIMEOUT: Duration = Duration::from_secs(3600);
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Prefers bash and settles for sh. `exec` keeps the shell as the only process.
@@ -174,6 +175,10 @@ impl Engine {
         &self.info
     }
 
+    pub(crate) fn docker(&self) -> &Docker {
+        &self.docker
+    }
+
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
     }
@@ -257,22 +262,8 @@ impl Engine {
     /// the bytes so far. Dropping the future stops the export.
     pub async fn image_files(&self, image: &str, read: &AtomicU64) -> Result<ImageFiles> {
         let docker = self.docker.clone().with_timeout(EXPORT_TIMEOUT);
-        let mut export = Box::pin(docker.export_image(image, None::<ExportImageOptions>));
-        let (sender, receiver) = tokio::sync::mpsc::channel(16);
-        // It ends by itself once the sender is gone.
-        let reading =
-            tokio::task::spawn_blocking(move || files::read(files::Chunks::new(receiver)));
-        while let Some(chunk) = export.next().await {
-            let chunk = chunk?;
-            read.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-            // It has seen enough, or found a mistake.
-            if sender.send(chunk).await.is_err() {
-                break;
-            }
-        }
-        drop(sender);
-        let files = reading.await.map_err(std::io::Error::other)?;
-        Ok(files?)
+        let export = docker.export_image(image, None::<ExportImageOptions>);
+        unpack(export, read, files::read).await
     }
 
     /// Downloads an image. Yields everything known so far whenever there's
@@ -466,6 +457,29 @@ impl Engine {
             StartExecResults::Detached => Err(Error::NoShell),
         }
     }
+}
+
+/// Hands an archive to what reads it, and counts the bytes. Dropping the future
+/// stops both.
+pub(crate) async fn unpack<T: Send + 'static>(
+    archive: impl Stream<Item = std::result::Result<Bytes, bollard::errors::Error>>,
+    count: &AtomicU64,
+    read: impl FnOnce(files::Chunks<Bytes>) -> std::io::Result<T> + Send + 'static,
+) -> Result<T> {
+    let mut archive = std::pin::pin!(archive);
+    let (sender, receiver) = tokio::sync::mpsc::channel(16);
+    // It ends by itself once the sender is gone.
+    let reading = tokio::task::spawn_blocking(move || read(files::Chunks::new(receiver)));
+    while let Some(chunk) = archive.next().await {
+        let chunk = chunk?;
+        count.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        // It has seen enough, or found a mistake.
+        if sender.send(chunk).await.is_err() {
+            break;
+        }
+    }
+    drop(sender);
+    Ok(reading.await.map_err(std::io::Error::other)??)
 }
 
 /// An interactive process inside a container.

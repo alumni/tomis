@@ -21,7 +21,7 @@ use bollard::query_parameters::{
     CommitContainerOptionsBuilder, CreateContainerOptionsBuilder, KillContainerOptions,
     ListContainersOptionsBuilder, ListImagesOptionsBuilder, ListNetworksOptionsBuilder,
     ListVolumesOptionsBuilder, RemoveContainerOptionsBuilder, RemoveImageOptionsBuilder,
-    RemoveVolumeOptions,
+    RemoveVolumeOptions, WaitContainerOptions,
 };
 use futures::future::ready;
 use futures::{StreamExt as _, TryStreamExt as _};
@@ -206,6 +206,25 @@ x-podman:
             },
             None,
         )
+    }
+
+    /// Runs a shell script with a volume at `/data`, until it's done.
+    pub fn fill(&self, name: &str, volume: &str, script: &str) {
+        let host = HostConfig {
+            binds: Some(vec![format!("{volume}:/data")]),
+            ..Default::default()
+        };
+        let id = self.create_from(name, &["sh", "-c", script], host, None);
+        self.block_on(async {
+            self.docker.start_container(&id, None).await?;
+            let ended = self
+                .docker
+                .wait_container(&id, None::<WaitContainerOptions>);
+            ended.try_collect::<Vec<_>>().await?;
+            // It would keep the volume in use.
+            self.docker.remove_container(&id, None).await
+        })
+        .expect("the script works");
     }
 
     /// Creates a container without starting it, and returns its id. The image,

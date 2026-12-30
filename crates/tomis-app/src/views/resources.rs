@@ -26,7 +26,7 @@ use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Details, Target};
 
 use super::containers::split;
-use super::contents::Contents;
+use super::contents::{Contents, Owner};
 use super::files::FilesView;
 use super::layers::LayersView;
 use super::list::{List, Row, Selected, compare_text};
@@ -600,8 +600,9 @@ struct ResourcePanel<R: Resource> {
     page: Page,
     details: Option<Result<Details, SharedString>>,
     json: Entity<EditorState>,
-    /// Only images have these two.
+    /// Only images have them.
     layers: Option<Entity<LayersView>>,
+    /// Networks have none.
     files: Option<Entity<FilesView>>,
     _loading: Task<()>,
 }
@@ -621,12 +622,18 @@ impl<R: Resource> ResourcePanel<R> {
             Target::Image(name) => {
                 let engine = store.read(cx).current().cloned();
                 // Shared, so the image is read only once.
-                let contents = cx.new(|_| Contents::new(engine.clone(), name.clone()));
+                let owner = Owner::Image(name.clone());
+                let contents = cx.new(|_| Contents::new(engine.clone(), owner));
                 let files = cx.new(|cx| FilesView::new(contents.clone(), cx));
                 let layers = cx.new(|cx| LayersView::new(engine, name.clone(), contents, cx));
                 (Some(layers), Some(files))
             }
-            _ => (None, None),
+            Target::Volume(name) => {
+                let engine = store.read(cx).current().cloned();
+                let contents = cx.new(|_| Contents::new(engine, Owner::Volume(name.clone())));
+                (None, Some(cx.new(|cx| FilesView::new(contents, cx))))
+            }
+            Target::Network(_) => (None, None),
         };
         let loading = store.read(cx).current().cloned().map(|engine| {
             let loading = runtime::spawn(cx, async move { engine.details(&target).await });
@@ -657,11 +664,14 @@ impl<R: Resource> ResourcePanel<R> {
     }
 
     fn pages(&self) -> Vec<(Page, &'static str)> {
-        let mut pages = vec![(Page::Overview, "Overview"), (Page::Inspect, "Inspect")];
+        let mut pages = vec![(Page::Overview, "Overview")];
         if self.layers.is_some() {
-            pages.insert(1, (Page::Layers, "Layers"));
-            pages.insert(2, (Page::Files, "Files"));
+            pages.push((Page::Layers, "Layers"));
         }
+        if self.files.is_some() {
+            pages.push((Page::Files, "Files"));
+        }
+        pages.push((Page::Inspect, "Inspect"));
         pages
     }
 

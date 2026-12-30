@@ -17,12 +17,13 @@ mod process;
 pub mod pull;
 pub mod resources;
 pub mod stats;
+pub mod volumes;
 
 pub use advice::{Advice, advice};
 pub use client::{Change, ContainerAction, Engine, EngineInfo, EngineKind, ExecSession};
 pub use details::ContainerDetails;
 pub use discovery::{Candidate, Endpoint, Environment, Probe, ProbeFailure, discover};
-pub use files::{FileChange, FileChangeKind, ImageFile, ImageFiles};
+pub use files::{FileChange, FileChangeKind, ImageFiles, StoredFile};
 pub use layers::Layer;
 pub use logs::LogLine;
 pub use pull::PullProgress;
@@ -41,7 +42,7 @@ pub enum Error {
     NoShell,
     #[error("{0}")]
     Connection(String),
-    #[error("Couldn't read the image: {0}")]
+    #[error("Couldn't read the files: {0}")]
     Archive(#[from] std::io::Error),
     /// A command line tool failed.
     #[error("{0}")]

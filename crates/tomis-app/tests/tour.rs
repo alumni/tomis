@@ -282,6 +282,8 @@ fn reconnect() {
 fn resources() {
     let sandbox = Sandbox::new();
     let volume = sandbox.volume("data");
+    let script = "mkdir -p /data/logs/old; seq 9999 > /data/logs/today; seq 99 > /data/notes";
+    sandbox.fill("fill", &volume, script);
     let network = sandbox.name("net");
     sandbox.network("net");
     let user = sandbox.create_with("user", &volume, &network);
@@ -343,6 +345,19 @@ fn resources() {
     tour.click_label(&volume);
     tour.pause();
     tour.save("volumes");
+    tour.click_label("Files");
+    tour.click_label("Show files");
+    tour.click_label("logs");
+    tour.wait_for_label("today");
+    tour.pause();
+    tour.save("volume-files");
+    tour.click_label("Read again");
+    tour.wait_for("the folder to be closed again", |window, _| {
+        window
+            .find_all_by_label("logs")
+            .iter()
+            .any(|folder| folder.expanded() == Some(false))
+    });
     tour.update(|window, _| {
         assert_eq!(window.find("remove-resource").disabled(), Some(true));
     });

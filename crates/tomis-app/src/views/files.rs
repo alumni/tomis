@@ -1,9 +1,10 @@
-//! The files a container of an image starts with.
+//! The files in a volume, or those a container of an image starts with.
 
 use std::collections::HashSet;
 
+use gpui_kit::component::button::Button;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Context, Entity, ListAlignment, ListState, Render, Subscription, Window, div, list,
@@ -54,7 +55,11 @@ impl FilesView {
                     .chain(lines.map(Row::File))
                     .collect()
             }
-            None => vec![Row::Offer],
+            None => {
+                // The next ones can be others.
+                self.open_folders.clear();
+                vec![Row::Offer]
+            }
         };
         let (changed, count) = file_tree::difference(&self.rows, &rows);
         self.list.splice(changed, count);
@@ -81,7 +86,16 @@ impl FilesView {
                 .gap_3()
                 .text_color(cx.theme().muted_foreground)
                 .child(div().flex_1().child(summary(&files.all)))
-                .child("Written in")
+                .child(if self.contents.read(cx).can_change() {
+                    let contents = self.contents.clone();
+                    Button::new("read-again")
+                        .label("Read again")
+                        .small()
+                        .on_click(move |_, _, cx| contents.update(cx, Contents::read))
+                        .into_any_element()
+                } else {
+                    "Written in".into_any_element()
+                })
                 .into_any_element(),
             (Some(Row::File(line)), Some(files)) => self.file(&files.all, line, cx),
             _ => div().into_any_element(),
@@ -108,6 +122,9 @@ impl FilesView {
 }
 
 fn summary(tree: &FileTree) -> String {
+    if tree.is_empty() {
+        return "There's nothing in it.".to_owned();
+    }
     let files = tree.files();
     let word = if files == 1 { "file" } else { "files" };
     format!("{files} {word}, {} in total", format::size(tree.size()))

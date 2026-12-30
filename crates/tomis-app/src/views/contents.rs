@@ -1,4 +1,5 @@
-//! The files of an image, which two tabs show in different ways.
+//! The files of an image or a volume. An image has two tabs that show them in
+//! different ways.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,11 +15,11 @@ use tomis_engine::{Engine, ImageFiles};
 use super::file_tree::FileTree;
 use crate::{format, runtime};
 
-/// How often it says how much of the image was read.
+/// How often it says how much was read.
 const PROGRESS: Duration = Duration::from_millis(250);
 
-/// The engine only tells which files there are by handing over the whole
-/// image, so that waits until someone wants to know.
+/// The engine only tells which files there are by handing over all of them, so
+/// that waits until someone wants to know.
 enum State {
     Unread,
     Reading {
@@ -31,25 +32,61 @@ enum State {
 }
 
 pub struct Files {
-    /// What each step changed, and `None` for those that can't.
+    /// What each step of an image changed, and `None` for those that can't.
     pub steps: Vec<Option<FileTree>>,
     /// What a container finds.
     pub all: FileTree,
 }
 
+/// What has files.
+#[derive(Clone, Debug)]
+pub enum Owner {
+    Image(String),
+    Volume(String),
+}
+
+impl Owner {
+    fn word(&self) -> &'static str {
+        match self {
+            Self::Image(_) => "image",
+            Self::Volume(_) => "volume",
+        }
+    }
+
+    async fn files(&self, engine: &Engine, read: &AtomicU64) -> tomis_engine::Result<Files> {
+        let ImageFiles { steps, all } = match self {
+            Self::Image(name) => engine.image_files(name, read).await?,
+            Self::Volume(name) => ImageFiles {
+                steps: Vec::new(),
+                all: engine.volume_files(name, read).await?,
+            },
+        };
+        let steps = steps.into_iter().map(|step| step.map(FileTree::of_changes));
+        Ok(Files {
+            steps: steps.collect(),
+            all: FileTree::of_files(all),
+        })
+    }
+}
+
 pub struct Contents {
     engine: Option<Engine>,
-    image: String,
+    owner: Owner,
     state: State,
 }
 
 impl Contents {
-    pub fn new(engine: Option<Engine>, image: String) -> Self {
+    pub fn new(engine: Option<Engine>, owner: Owner) -> Self {
         Self {
             engine,
-            image,
+            owner,
             state: State::Unread,
         }
+    }
+
+    /// Whether containers change them, so they can be different the next time.
+    pub fn can_change(&self) -> bool {
+        matches!(self.owner, Owner::Volume(_))
     }
 
     pub fn files(&self) -> Option<&Files> {
@@ -59,21 +96,14 @@ impl Contents {
         }
     }
 
-    fn read(&mut self, cx: &mut Context<Self>) {
+    pub fn read(&mut self, cx: &mut Context<Self>) {
         let Some(engine) = self.engine.clone() else {
             return;
         };
-        let image = self.image.clone();
+        let owner = self.owner.clone();
         let read = Arc::new(AtomicU64::new(0));
         let counter = read.clone();
-        let reading = runtime::spawn(cx, async move {
-            let ImageFiles { steps, all } = engine.image_files(&image, &counter).await?;
-            let steps = steps.into_iter().map(|step| step.map(FileTree::of_changes));
-            Ok::<_, tomis_engine::Error>(Files {
-                steps: steps.collect(),
-                all: FileTree::of_files(all),
-            })
-        });
+        let reading = runtime::spawn(cx, async move { owner.files(&engine, &counter).await });
         let finish = cx.spawn(async move |this, cx| {
             let result = reading.await;
             this.update(cx, |this, cx| {
@@ -117,12 +147,14 @@ pub fn offer(contents: &Entity<Contents>, id: impl Into<ElementId>, cx: &App) ->
             .small()
             .on_click(move |_, _, cx| contents.update(cx, act))
     };
+    let word = contents.read(cx).owner.word();
     match &contents.read(cx).state {
-        State::Unread => row.child(button("Show files", Contents::read)).child(
-            div()
-                .text_color(muted)
-                .child("This reads the whole image, which can take a while."),
-        ),
+        State::Unread => {
+            row.child(button("Show files", Contents::read))
+                .child(div().text_color(muted).child(format!(
+                    "This reads the whole {word}, which can take a while."
+                )))
+        }
         State::Reading { read, .. } => {
             let read = format::size(read.load(Ordering::Relaxed));
             row.child(button("Stop", Contents::stop))
@@ -130,7 +162,7 @@ pub fn offer(contents: &Entity<Contents>, id: impl Into<ElementId>, cx: &App) ->
                 .child(
                     div()
                         .text_color(muted)
-                        .child(format!("Reading the image, {read} so far…")),
+                        .child(format!("Reading the {word}, {read} so far…")),
                 )
         }
         State::Failed(problem) => row.child(button("Try again", Contents::read)).child(

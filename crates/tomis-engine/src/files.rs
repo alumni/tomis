@@ -1,4 +1,5 @@
-//! The files of an image, and which step of its build changed them.
+//! The files of images and volumes, and which step of an image's build changed
+//! them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Cursor, Read};
@@ -28,15 +29,15 @@ pub struct FileChange {
     pub size: u64,
 }
 
-/// Something a container of the image finds.
+/// Something in an image or a volume, as a container finds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ImageFile {
+pub struct StoredFile {
     /// Without a slash at the start.
     pub path: String,
     pub is_folder: bool,
     pub size: u64,
-    /// The step that wrote it last, counted from 0.
-    pub step: usize,
+    /// The step that wrote it last, counted from 0. Volumes have none.
+    pub step: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,7 +45,7 @@ pub struct ImageFiles {
     /// What each step changed, and `None` for those that can't.
     pub steps: Vec<Option<Vec<FileChange>>>,
     /// What's there in the end, sorted by path.
-    pub all: Vec<ImageFile>,
+    pub all: Vec<StoredFile>,
 }
 
 /// What there is after some of the layers, by path.
@@ -174,16 +175,42 @@ pub(crate) fn read(image: impl Read) -> io::Result<ImageFiles> {
         }
     }
     steps.resize(steps.len().max(config.history.len()), None);
-    let all = known.into_iter().map(|(path, kept)| ImageFile {
+    let all = known.into_iter().map(|(path, kept)| StoredFile {
         path,
         is_folder: kept.is_folder,
         size: kept.size,
-        step: kept.step,
+        step: Some(kept.step),
     });
     Ok(ImageFiles {
         steps,
         all: all.collect(),
     })
+}
+
+/// Reads a folder that was copied out of a container. The result is sorted by
+/// path.
+pub(crate) fn read_folder(folder: impl Read) -> io::Result<Vec<StoredFile>> {
+    let mut files = Vec::new();
+    // It comes first. Docker puts its name in front of everything, and Podman
+    // doesn't.
+    let mut root = None;
+    for entry in Archive::new(folder).entries()? {
+        let entry = entry?;
+        let path = clean(&entry.path_bytes());
+        let Some(root) = &root else {
+            root = Some(path);
+            continue;
+        };
+        let path = path.strip_prefix(root.as_str()).unwrap_or(&path);
+        files.push(StoredFile {
+            path: path.trim_start_matches('/').to_owned(),
+            is_folder: entry.header().entry_type().is_dir(),
+            size: entry.size(),
+            step: None,
+        });
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
 }
 
 fn document<T: for<'a> Deserialize<'a>>(
@@ -435,9 +462,9 @@ mod tests {
         assert_eq!(
             all,
             [
-                ("etc", true, 0, 0),
-                ("etc/c", false, 0, 3),
-                ("new", false, 1, 2)
+                ("etc", true, 0, Some(0)),
+                ("etc/c", false, 0, Some(3)),
+                ("new", false, 1, Some(2))
             ]
         );
     }
@@ -458,6 +485,43 @@ mod tests {
         let changes = changes(&[entry(".wh.a", false), entry("a", true)], 1, &mut files);
         assert_eq!(found(&changes), [("a/b", Deleted, 0)]);
         assert_eq!(files.keys().collect::<Vec<_>>(), ["a", "ab"]);
+    }
+
+    #[test]
+    fn a_folder_is_read_whether_or_not_its_name_is_in_front() {
+        let docker = archive([
+            ("data/", &b""[..]),
+            ("data/data/", b""),
+            ("data/data/x", b"123"),
+            ("data/a", b"1"),
+        ]);
+        let mut podman = tar::Builder::new(Vec::new());
+        for (path, content) in [("/", ""), ("/data/", ""), ("/data/x", "123"), ("/a", "1")] {
+            // The library doesn't write such paths by itself.
+            let mut header = tar::Header::new_gnu();
+            header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+            header.set_size(content.len() as u64);
+            if path.ends_with('/') {
+                header.set_entry_type(EntryType::Directory);
+            }
+            header.set_cksum();
+            podman.append(&header, content.as_bytes()).expect("append");
+        }
+        for folder in [docker, podman.into_inner().expect("finish")] {
+            let files = read_folder(&folder[..]).expect("read");
+            let files: Vec<_> = files
+                .iter()
+                .map(|file| (file.path.as_str(), file.is_folder, file.size))
+                .collect();
+            assert_eq!(
+                files,
+                [("a", false, 1), ("data", true, 0), ("data/x", false, 3)]
+            );
+        }
+        assert_eq!(
+            read_folder(&archive([("data/", &b""[..])])[..]).expect("read"),
+            []
+        );
     }
 
     #[test]

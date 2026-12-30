@@ -9,6 +9,7 @@ line, because GitHub would show the line breaks.
 - A bar at the bottom of the window has the engine, which was in the title bar, and a button that collapses the sidebar.
 - An image's new Layers tab shows the steps it was built in, how much each of them added, and which files they added, changed or deleted.
 - An image's new Files tab shows the files its containers start with, how large they are, and the step that wrote each of them.
+- A volume's new Files tab shows the files in it and how large they are.
 - The theme can be light, dark or the same as the system's. A button in the title bar changes it.
 - The theme and what the sidebar looks like are kept in a settings file, so they're the same the next time.
 
