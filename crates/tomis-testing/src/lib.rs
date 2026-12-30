@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bollard::Docker;
@@ -53,6 +54,9 @@ impl Sandbox {
             Endpoint::NamedPipe(path) => format!("npipe://{path}"),
         };
         let docker = Docker::connect_with_host(&address).expect("the engine was just reachable");
+        // Tests that start together can read the same time.
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("the clock is past 1970");
@@ -60,7 +64,7 @@ impl Sandbox {
             runtime,
             docker,
             engine,
-            id: format!("{}-{}", std::process::id(), now.subsec_nanos()),
+            id: format!("{}-{}-{count}", std::process::id(), now.subsec_nanos()),
             folders: RefCell::default(),
         }
     }

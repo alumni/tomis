@@ -1,6 +1,6 @@
 //! Runs against a real engine: `cargo test -p tomis-engine --test live -- --ignored`
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use tokio::io::AsyncWriteExt as _;
@@ -115,18 +115,23 @@ fn a_container_can_be_controlled_and_removed() {
             .find(|container| container.id == id)
             .map(|container| container.state)
     };
-    let act = |action| {
+    let act = |action, expected| {
         sandbox
             .block_on(engine.run_action(&id, action))
             .unwrap_or_else(|error| panic!("{action:?}: {error}"));
-        state()
+        // Docker answers a little before its list is up to date.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state() != Some(expected) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(state(), Some(expected), "after {action:?}");
     };
-    assert_eq!(act(Action::Start), Some(ContainerState::Running));
-    assert_eq!(act(Action::Pause), Some(ContainerState::Paused));
-    assert_eq!(act(Action::Resume), Some(ContainerState::Running));
-    assert_eq!(act(Action::Restart), Some(ContainerState::Running));
-    assert_eq!(act(Action::Stop), Some(ContainerState::Exited));
-    assert_eq!(act(Action::Start), Some(ContainerState::Running));
+    act(Action::Start, ContainerState::Running);
+    act(Action::Pause, ContainerState::Paused);
+    act(Action::Resume, ContainerState::Running);
+    act(Action::Restart, ContainerState::Running);
+    act(Action::Stop, ContainerState::Exited);
+    act(Action::Start, ContainerState::Running);
     // Removing a running container works too.
     sandbox
         .block_on(engine.remove_container(&id, false))
@@ -161,13 +166,15 @@ fn killing_a_container_ends_it() {
 #[ignore = "needs a container engine"]
 fn logs_start_with_the_past_and_go_on() {
     let sandbox = Sandbox::new();
-    let script = "echo old; echo first; echo problem >&2; sleep 1; echo later; printf unfinished";
+    // Docker may swap what's written to both outputs at once, hence the pauses.
+    let script = "echo old; echo first; sleep 0.3; echo problem >&2; sleep 2; echo later; \
+                  printf unfinished";
     let id = sandbox.create("logs", &["sh", "-c", script], None);
     let engine = sandbox.engine();
     sandbox
         .block_on(engine.run_action(&id, ContainerAction::Start))
         .expect("start");
-    std::thread::sleep(Duration::from_millis(400));
+    std::thread::sleep(Duration::from_millis(1000));
     let lines: Vec<_> = sandbox.block_on(async {
         let all = engine.logs(&id, 2).collect::<Vec<_>>();
         tokio::time::timeout(Duration::from_secs(15), all)
