@@ -962,6 +962,7 @@ fn containers() {
 
     let mut tour = Tour::start(Environment::current());
     tour.wait_for_label(&web_name);
+    tour.wait_for_label(concat!("Tomis ", env!("CARGO_PKG_VERSION")));
     tour.save("containers");
     sidebar(&mut tour);
 

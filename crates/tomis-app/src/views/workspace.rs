@@ -13,7 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, Axis, Context, DragMoveEvent, Empty, Entity, Pixels, Render, SharedString,
-    Subscription, Window, div, img, px, relative,
+    Subscription, TestSupportExt as _, Window, div, img, px, relative,
 };
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Advice, Engine, EngineKind, machine};
@@ -27,6 +27,8 @@ use crate::assets::APP_ICON;
 use crate::settings::{IconSize, Settings, SettingsFile, SidebarSettings, ThemeChoice};
 use crate::stores::{Connection, EngineStore, Notice};
 use crate::theme;
+
+const VERSION: &str = concat!("Tomis ", env!("CARGO_PKG_VERSION"));
 
 /// Wide enough for the longest name, and never more than half the window.
 const SIDEBAR_WIDTHS: (Pixels, Pixels) = (px(150.), px(360.));
@@ -354,6 +356,18 @@ impl Workspace {
             .flex_none()
             .left(self.sidebar_toggle(cx))
             .left(self.engine_switcher(cx))
+            .right(
+                div()
+                    .id("version")
+                    .test_support()
+                    .aria_label(VERSION)
+                    .px_2()
+                    // The same as the engine's name, so they're on one line.
+                    .text_sm()
+                    .line_height(relative(1.5))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(VERSION),
+            )
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {

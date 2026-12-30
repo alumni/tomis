@@ -6,7 +6,7 @@ line, because GitHub would show the line breaks.
 ## Unreleased
 
 - The sidebar can be resized with the mouse, and collapsed to its icons. Double-clicking its edge does that as well, and brings the names back.
-- A bar at the bottom of the window has the engine, which was in the title bar, and a button that collapses the sidebar.
+- A bar at the bottom of the window has the engine, which was in the title bar, a button that collapses the sidebar, and the version of Tomis.
 - An image's new Layers tab shows the steps it was built in, how much each of them added, and which files they added, changed or deleted.
 - An image's new Files tab shows the files its containers start with, how large they are, and the step that wrote each of them.
 - A container's new Files tab shows the files in it, and which of them it added, changed or deleted since it was created.
