@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, Axis, Context, DragMoveEvent, Empty, Entity, Pixels, Render, SharedString,
-    Subscription, Window, div, px, relative,
+    Subscription, Window, div, img, px, relative,
 };
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Advice, Engine, EngineKind, machine};
@@ -22,6 +22,7 @@ use super::machines::MachinesView;
 use super::pods::PodsView;
 use super::projects::ProjectsView;
 use super::resources::{ResourceView, Used};
+use crate::assets::APP_ICON;
 use crate::stores::{Connection, EngineStore, Notice};
 
 /// Wide enough for the longest name, and never more than half the window.
@@ -350,8 +351,10 @@ fn title_bar() -> impl IntoElement {
         .absolute()
         .inset_0()
         .justify_center()
+        .gap_1p5()
         .text_sm()
         .font_medium()
+        .child(img(APP_ICON).flex_none().size_4())
         .child(crate::APP_NAME);
     div()
         .flex_none()
