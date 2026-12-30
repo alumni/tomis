@@ -354,6 +354,7 @@ impl Tool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn labels(labels: &[(&str, &str)]) -> HashMap<String, String> {
         labels
             .iter()
