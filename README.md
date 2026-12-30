@@ -11,7 +11,7 @@ on Linux, Windows and macOS.
 - **Containers:** create, start, stop, pause and remove them, and see their
   logs, settings, a terminal and charts of what they use.
 - **Images, volumes and networks:** list and remove them, pull images, and see
-  the layers of an image.
+  the layers of an image with their files.
 - **Compose:** see the projects that exist, and bring one up or down from its
   file. This needs Docker Compose or podman-compose.
 - **Podman:** pods, and Podman machines.

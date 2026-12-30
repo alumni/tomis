@@ -4,6 +4,7 @@ mod container_panel;
 mod containers;
 mod create;
 mod facts;
+mod file_tree;
 mod group;
 mod layers;
 mod list;

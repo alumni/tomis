@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bollard::container::LogOutput;
@@ -9,8 +10,8 @@ use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions, Star
 use bollard::models::{EventMessageTypeEnum, SystemVersion};
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, CreateImageOptionsBuilder, EventsOptionsBuilder,
-    InspectImageOptions, ListContainersOptionsBuilder, ListImagesOptions, ListNetworksOptions,
-    ListVolumesOptions, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
+    ExportImageOptions, InspectImageOptions, ListContainersOptionsBuilder, ListImagesOptions,
+    ListNetworksOptions, ListVolumesOptions, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
     RemoveImageOptionsBuilder, RemoveVolumeOptions,
 };
 use bollard::{API_DEFAULT_VERSION, ClientVersion, Docker};
@@ -20,6 +21,7 @@ use tokio::io::AsyncWrite;
 use crate::create::NewContainer;
 use crate::details::ContainerDetails;
 use crate::discovery::Endpoint;
+use crate::files::{self, FileChange};
 use crate::layers::Layer;
 use crate::logs::{LineSplitter, LogLine};
 use crate::model::{Container, ContainerState};
@@ -29,6 +31,8 @@ use crate::stats::{Meter, Usage};
 use crate::{Error, Result};
 
 const TIMEOUT_SECONDS: u64 = 120;
+/// Podman prepares the whole image before it sends the first byte.
+const EXPORT_TIMEOUT: Duration = Duration::from_secs(3600);
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Prefers bash and settles for sh. `exec` keeps the shell as the only process.
@@ -246,6 +250,33 @@ impl Engine {
     pub async fn layers(&self, image: &str) -> Result<Vec<Layer>> {
         let history = self.docker.image_history(image).await?;
         Ok(history.into_iter().rev().map(Layer::from).collect())
+    }
+
+    /// Which files each step of `layers` changed, and `None` for those that
+    /// can't. The engine has to export the whole image for this. `read` counts
+    /// the bytes so far. Dropping the future stops the export.
+    pub async fn layer_files(
+        &self,
+        image: &str,
+        read: &AtomicU64,
+    ) -> Result<Vec<Option<Vec<FileChange>>>> {
+        let docker = self.docker.clone().with_timeout(EXPORT_TIMEOUT);
+        let mut export = Box::pin(docker.export_image(image, None::<ExportImageOptions>));
+        let (sender, receiver) = tokio::sync::mpsc::channel(16);
+        // It ends by itself once the sender is gone.
+        let reading =
+            tokio::task::spawn_blocking(move || files::read(files::Chunks::new(receiver)));
+        while let Some(chunk) = export.next().await {
+            let chunk = chunk?;
+            read.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            // It has seen enough, or found a mistake.
+            if sender.send(chunk).await.is_err() {
+                break;
+            }
+        }
+        drop(sender);
+        let files = reading.await.map_err(std::io::Error::other)?;
+        Ok(files?)
     }
 
     /// Downloads an image. Yields everything known so far whenever there's

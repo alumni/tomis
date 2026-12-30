@@ -303,6 +303,14 @@ fn resources() {
     });
     tour.pause();
     tour.save("layers");
+    tour.click_label("Show files");
+    // Every image has this folder.
+    tour.click_label("etc, added");
+    tour.wait_for("its files", |window, _| {
+        window.find_all_by_label("etc, added")[0].expanded() == Some(true)
+    });
+    tour.pause();
+    tour.save("layer-files");
     tour.click("remove-resource");
     tour.close_dialog("ok");
     tour.wait_for("the image to go", |window, _| {

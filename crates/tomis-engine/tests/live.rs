@@ -1,5 +1,6 @@
 //! Runs against a real engine: `cargo test -p tomis-engine --test live -- --ignored`
 
+use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
@@ -9,7 +10,7 @@ use tomis_engine::create::{Draft, MountDraft, PortDraft, Restart};
 use tomis_engine::model::ContainerState;
 use tomis_engine::pods::PodState;
 use tomis_engine::resources::Volume;
-use tomis_engine::{Change, ContainerAction, EngineKind, Error, Target};
+use tomis_engine::{Change, ContainerAction, EngineKind, Error, FileChangeKind, Target};
 use tomis_testing::Sandbox;
 
 #[test]
@@ -493,6 +494,48 @@ fn layers_come_in_the_order_they_were_built() {
     assert!(
         sandbox
             .block_on(engine.layers("localhost/tomis-test-nothing:1"))
+            .is_err()
+    );
+}
+
+#[test]
+#[ignore = "needs a container engine"]
+fn layers_tell_which_files_they_changed() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    let script = "mkdir /made; echo hello > /made/file; echo >> /etc/passwd; rm /etc/group; \
+                  exec sleep 600";
+    let base = sandbox.run_script("base", script, None);
+    std::thread::sleep(Duration::from_millis(500));
+    let image = sandbox.image("app", &base);
+    let read = AtomicU64::new(0);
+    let files = sandbox.block_on(engine.layer_files(&image, &read));
+    let files = files.expect("read the files");
+    let layers = sandbox.block_on(engine.layers(&image)).expect("layers");
+    assert_eq!(files.len(), layers.len());
+    assert!(read.into_inner() > layers.iter().map(|layer| layer.size).sum());
+
+    let first = files[0].as_ref().expect("the first step has files");
+    assert!(first.iter().all(|file| file.kind == FileChangeKind::Added));
+    let last = files.last().and_then(Option::as_ref).expect("files");
+    let find = |path: &str| last.iter().find(|file| file.path == path);
+    let added = find("made/file").expect("the new file");
+    assert_eq!((added.kind, added.size), (FileChangeKind::Added, 6));
+    assert!(find("made").is_some_and(|folder| folder.is_folder));
+    assert_eq!(
+        find("etc/passwd").map(|file| file.kind),
+        Some(FileChangeKind::Changed)
+    );
+    assert_eq!(
+        find("etc/group").map(|file| file.kind),
+        Some(FileChangeKind::Deleted)
+    );
+    assert!(find("etc").is_none(), "only what's in it changed");
+
+    let missing = "localhost/tomis-test-nothing:1";
+    assert!(
+        sandbox
+            .block_on(engine.layer_files(missing, &AtomicU64::new(0)))
             .is_err()
     );
 }

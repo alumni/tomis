@@ -6,6 +6,7 @@ pub mod compose;
 pub mod create;
 pub mod details;
 pub mod discovery;
+pub mod files;
 pub mod layers;
 pub mod libpod;
 pub mod logs;
@@ -21,6 +22,7 @@ pub use advice::{Advice, advice};
 pub use client::{Change, ContainerAction, Engine, EngineInfo, EngineKind, ExecSession};
 pub use details::ContainerDetails;
 pub use discovery::{Candidate, Endpoint, Environment, Probe, ProbeFailure, discover};
+pub use files::{FileChange, FileChangeKind};
 pub use layers::Layer;
 pub use logs::LogLine;
 pub use pull::PullProgress;
@@ -39,6 +41,8 @@ pub enum Error {
     NoShell,
     #[error("{0}")]
     Connection(String),
+    #[error("Couldn't read the image: {0}")]
+    Archive(#[from] std::io::Error),
     /// A command line tool failed.
     #[error("{0}")]
     Tool(String),
