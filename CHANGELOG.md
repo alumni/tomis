@@ -3,7 +3,7 @@
 Each release's notes on GitHub are its section here. Every point stays on one
 line, because GitHub would show the line breaks.
 
-## Unreleased
+## 0.2.0 - 2026-12-31
 
 - The sidebar can be resized with the mouse, and collapsed to its icons. Double-clicking its edge does that as well, and brings the names back.
 - A bar at the bottom of the window has the engine, which was in the title bar, a button that collapses the sidebar, and the version of Tomis.
