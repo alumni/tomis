@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use gpui_kit::component::ThemeMode;
+use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, HeadlessAppContext, MouseButton, Window};
 use tomis::SettingsFile;
@@ -818,6 +818,23 @@ fn settings() {
 
     let mut tour = start();
     assert_eq!(sidebar_width(&mut tour), small);
+    assert!(saved().contains("\"theme\": \"system\""), "{}", saved());
+    tour.click("switch-theme");
+    tour.pause();
+    tour.save("theme-menu");
+    tour.click_label("Dark");
+    tour.pause();
+    tour.save("theme-dark");
+    assert!(saved().contains("\"theme\": \"dark\""), "{}", saved());
+    drop(tour);
+
+    // The system is light here.
+    let mut tour = start();
+    assert!(tour.update(|_, cx| cx.theme().mode.is_dark()));
+    tour.click("switch-theme");
+    tour.click_label("System");
+    tour.pause();
+    assert!(!tour.update(|_, cx| cx.theme().mode.is_dark()));
     drop(tour);
 
     // A mistake in the file is reported, and the file left alone.

@@ -75,10 +75,6 @@ pub fn open_window(
         ..TitleBar::window_options()
     };
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
-        theme::sync(window, cx);
-        window
-            .observe_window_appearance(|window, cx| theme::sync(window, cx))
-            .detach();
         let store = cx.new(|cx| stores::EngineStore::new(environment, cx));
         cx.new(|cx| views::Workspace::new(store, settings, window, cx))
     });

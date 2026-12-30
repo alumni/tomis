@@ -9,7 +9,7 @@ gpui_kit::assets::icon_assets!(
     Extra,
     [
         ArrowDown, ArrowUp, Box, Boxes, Container, Download, FolderOpen, HardDrive, Layers, ListX,
-        Network, Plus, Server, Trash, X, Zap
+        Monitor, Moon, Network, Plus, Server, Sun, Trash, X, Zap
     ]
 );
 

@@ -7,7 +7,8 @@ use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::sidebar::{COLLAPSED_WIDTH, Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, Side, Sizable as _, StyledExt as _, TitleBar, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -23,8 +24,9 @@ use super::pods::PodsView;
 use super::projects::ProjectsView;
 use super::resources::{ResourceView, Used};
 use crate::assets::APP_ICON;
-use crate::settings::{IconSize, Settings, SettingsFile, SidebarSettings};
+use crate::settings::{IconSize, Settings, SettingsFile, SidebarSettings, ThemeChoice};
 use crate::stores::{Connection, EngineStore, Notice};
+use crate::theme;
 
 /// Wide enough for the longest name, and never more than half the window.
 const SIDEBAR_WIDTHS: (Pixels, Pixels) = (px(150.), px(360.));
@@ -87,6 +89,12 @@ impl Section {
     }
 }
 
+const THEMES: [(ThemeChoice, &str, IconName); 3] = [
+    (ThemeChoice::Light, "Light", IconName::Sun),
+    (ThemeChoice::Dark, "Dark", IconName::Moon),
+    (ThemeChoice::System, "System", IconName::Monitor),
+];
+
 pub struct Workspace {
     store: Entity<EngineStore>,
     section: Section,
@@ -101,7 +109,7 @@ pub struct Workspace {
     projects: Entity<ProjectsView>,
     pods: Entity<PodsView>,
     machines: Entity<MachinesView>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Workspace {
@@ -120,7 +128,11 @@ impl Workspace {
             });
             Settings::default()
         });
+        theme::sync(settings.theme, window, cx);
         let subscriptions = [
+            cx.observe_window_appearance(window, |this, window, cx| {
+                theme::sync(this.settings.theme, window, cx);
+            }),
             cx.observe(&store, |this, store, cx| {
                 if !this.section.is_offered(store.read(cx)) {
                     this.section = Section::Containers;
@@ -253,6 +265,64 @@ impl Workspace {
                     )
                 }),
         )
+    }
+
+    fn theme_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.settings.theme;
+        let (_, label, icon) = THEMES
+            .into_iter()
+            .find(|(theme, ..)| *theme == current)
+            .expect("every theme is listed");
+        let workspace = cx.weak_entity();
+        Button::new("switch-theme")
+            .small()
+            .ghost()
+            .icon(icon)
+            .tooltip("Theme")
+            .accessibility_label(format!("Theme: {label}"))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let items = THEMES.map(|(theme, label, icon)| {
+                    let workspace = workspace.clone();
+                    PopupMenuItem::new(label)
+                        .icon(icon)
+                        .checked(theme == current)
+                        .on_click(move |_, window, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.settings.theme = theme;
+                                theme::sync(theme, window, cx);
+                                this.save_settings(window, cx);
+                                cx.notify();
+                            });
+                        })
+                });
+                // On the left it would take the icon's place.
+                items
+                    .into_iter()
+                    .fold(menu.check_side(Side::Right), |menu, item| menu.item(item))
+            })
+    }
+
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Inside the bar it would be centred next to the window's buttons.
+        let title = h_flex()
+            .absolute()
+            .inset_0()
+            .justify_center()
+            .gap_1p5()
+            .text_sm()
+            .font_medium()
+            .child(img(APP_ICON).flex_none().size_4())
+            .child(crate::APP_NAME);
+        let end = h_flex()
+            .flex_1()
+            .justify_end()
+            .pr_2()
+            .child(self.theme_switcher(cx));
+        div()
+            .flex_none()
+            .relative()
+            .child(TitleBar::new().child(end))
+            .child(title)
     }
 
     fn sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -394,24 +464,6 @@ impl Workspace {
     }
 }
 
-fn title_bar() -> impl IntoElement {
-    // Inside the bar it would be centred next to the window's buttons.
-    let title = h_flex()
-        .absolute()
-        .inset_0()
-        .justify_center()
-        .gap_1p5()
-        .text_sm()
-        .font_medium()
-        .child(img(APP_ICON).flex_none().size_4())
-        .child(crate::APP_NAME);
-    div()
-        .flex_none()
-        .relative()
-        .child(TitleBar::new())
-        .child(title)
-}
-
 fn name(engine: &Engine) -> String {
     let info = engine.info();
     format!("{} {}", info.kind.label(), info.version)
@@ -513,7 +565,7 @@ impl Render for Workspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(title_bar())
+            .child(self.title_bar(cx))
             .child(body)
             .child(self.status_bar(cx))
     }

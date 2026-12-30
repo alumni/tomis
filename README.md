@@ -73,7 +73,9 @@ There's no file until something has changed. These are the usual settings:
     "icon_size": "normal",
     // When it's expanded, from 150 to 360.
     "width": 200
-  }
+  },
+  // Or "light" or "dark".
+  "theme": "system"
 }
 ```
 

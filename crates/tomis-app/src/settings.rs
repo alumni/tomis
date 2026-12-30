@@ -29,6 +29,7 @@ const FORMAT: ParseOptions = ParseOptions {
 #[serde(default)]
 pub struct Settings {
     pub sidebar: SidebarSettings,
+    pub theme: ThemeChoice,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +58,16 @@ impl Default for SidebarSettings {
 pub enum IconSize {
     Small,
     Normal,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    Light,
+    Dark,
+    /// Whichever the system uses at the time.
+    #[default]
+    System,
 }
 
 /// Where the settings are. Problems with it are described for the user.
@@ -175,12 +186,13 @@ fn input(value: Value) -> CstInputValue {
 mod tests {
     use super::*;
 
-    const COLLAPSED: Settings = Settings {
+    const CHANGED: Settings = Settings {
         sidebar: SidebarSettings {
             collapsed: true,
             icon_size: IconSize::Small,
             width: 240,
         },
+        theme: ThemeChoice::Dark,
     };
 
     fn file(text: &str) -> (tempfile::TempDir, PathBuf, SettingsFile) {
@@ -199,8 +211,8 @@ mod tests {
         assert_eq!(file.load(), Ok(Settings::default()));
         assert!(!path.exists());
 
-        file.save(&COLLAPSED).expect("save");
-        assert_eq!(file.load(), Ok(COLLAPSED));
+        file.save(&CHANGED).expect("save");
+        assert_eq!(file.load(), Ok(CHANGED));
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             r#"{
@@ -208,7 +220,8 @@ mod tests {
     "collapsed": true,
     "icon_size": "small",
     "width": 240
-  }
+  },
+  "theme": "dark"
 }
 "#
         );
@@ -239,7 +252,7 @@ mod tests {
 "#;
         let (_folder, path, file) = file(text);
         assert_eq!(file.load().expect("load").sidebar.width, 300);
-        file.save(&COLLAPSED).expect("save");
+        file.save(&CHANGED).expect("save");
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             r#"// Mine
@@ -252,10 +265,11 @@ mod tests {
         "collapsed": true,
         "icon_size": "small",
     },
+    "theme": "dark",
 }
 "#
         );
-        assert_eq!(file.load(), Ok(COLLAPSED));
+        assert_eq!(file.load(), Ok(CHANGED));
     }
 
     #[test]
@@ -267,7 +281,7 @@ mod tests {
         ] {
             let (_folder, path, file) = file(text);
             assert!(file.load().is_err(), "{text}");
-            assert!(file.save(&COLLAPSED).is_err(), "{text}");
+            assert!(file.save(&CHANGED).is_err(), "{text}");
             assert_eq!(fs::read_to_string(&path).expect("read"), text);
         }
     }
@@ -277,13 +291,13 @@ mod tests {
         for text in ["", "\n", "// Nothing yet\n", "{}", "\u{feff}{}"] {
             let (_folder, path, file) = file(text);
             assert_eq!(file.load(), Ok(Settings::default()), "{text:?}");
-            file.save(&COLLAPSED).expect("save");
+            file.save(&CHANGED).expect("save");
             let saved = fs::read_to_string(&path).expect("read");
             assert!(
                 saved.contains(text.trim_matches(['{', '}', '\n'])),
                 "{saved}"
             );
-            assert_eq!(file.load(), Ok(COLLAPSED), "{saved}");
+            assert_eq!(file.load(), Ok(CHANGED), "{saved}");
         }
     }
 
@@ -295,8 +309,8 @@ mod tests {
         ] {
             let (_folder, _, file) = file(text);
             assert!(file.load().is_err());
-            file.save(&COLLAPSED).expect("save");
-            assert_eq!(file.load(), Ok(COLLAPSED));
+            file.save(&CHANGED).expect("save");
+            assert_eq!(file.load(), Ok(CHANGED));
         }
     }
 
@@ -307,8 +321,8 @@ mod tests {
         let link = folder.path().join("link.json");
         std::os::unix::fs::symlink(&path, &link).expect("link");
         let file = SettingsFile::at(&link);
-        file.save(&COLLAPSED).expect("save");
+        file.save(&CHANGED).expect("save");
         assert!(link.is_symlink());
-        assert_eq!(SettingsFile::at(&path).load(), Ok(COLLAPSED));
+        assert_eq!(SettingsFile::at(&path).load(), Ok(CHANGED));
     }
 }
