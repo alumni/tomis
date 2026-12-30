@@ -21,7 +21,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          # A cache is never replaced, so half of one mustn't be saved. Others
+          # than main would only push main's out.
+          cache-on-failure: false
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: packaging/linux-build-deps.sh
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --features tomis/driver --locked -- -D warnings
@@ -40,7 +45,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-shared-key: test
+          cache-on-failure: false
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: runner.os == 'Linux'
         run: packaging/linux-build-deps.sh
       - run: cargo test --workspace --locked
@@ -63,7 +72,11 @@ jobs:
       TOMIS_TEST_COMPOSE: ${{ matrix.engine == 'docker' && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          # What the test jobs saved. It fits because both build --workspace.
+          cache-shared-key: test
+          cache-save-if: false
       # Mesa brings a Vulkan driver that works without a GPU.
       - run: packaging/linux-build-deps.sh mesa-vulkan-drivers fonts-dejavu-core ${{ matrix.engine == 'podman' && 'podman' || '' }}
       - if: matrix.engine == 'docker'
@@ -76,8 +89,8 @@ jobs:
           nohup podman system service --time=0 "unix://$socket" > podman.log 2>&1 &
           echo "DOCKER_HOST=unix://$socket" >> "$GITHUB_ENV"
           podman pull "$TOMIS_TEST_IMAGE"
-      - run: cargo test -p tomis-engine --test live --locked -- --ignored
-      - run: cargo test -p tomis --test tour --locked
+      - run: cargo test --workspace --test live --locked -- --ignored
+      - run: cargo test --workspace --test tour --locked
       - if: always()
         uses: actions/upload-artifact@v4
         with:
