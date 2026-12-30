@@ -1,0 +1,55 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":semanticCommits", "schedule:weekly"],
+  "minimumReleaseAge": "3 days",
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 4am on the first day of the month"]
+  },
+  "packageRules": [
+    {
+      "description": "Updates that shouldn't break anything come together",
+      "groupName": "compatible Rust libraries",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": "!/^0/"
+    },
+    {
+      "description": "Before 1.0 only patches are compatible",
+      "groupName": "compatible Rust libraries",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["patch"],
+      "matchCurrentVersion": "/^0/"
+    },
+    {
+      "description": "The UI library brings its own GPUI and can change how everything looks",
+      "groupName": "gpui-kit",
+      "matchPackageNames": ["gpui-kit"]
+    },
+    {
+      "groupName": "GitHub Actions",
+      "matchManagers": ["github-actions"]
+    },
+    {
+      "description": "The Linux packages need a system at least as new as the one they're built on",
+      "matchDatasources": ["github-runners"],
+      "enabled": false
+    }
+  ],
+
+  "customManagers": [
+    {
+      "description": "cargo-packager, wherever the command to install it is written",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^README\\.md$/",
+        "/^packaging/package\\.sh$/",
+        "/^\\.github/workflows/package\\.yml$/"
+      ],
+      "matchStrings": [
+        "cargo install (?<depName>cargo-packager) --version (?<currentValue>[0-9.]+)"
+      ],
+      "datasourceTemplate": "crate"
+    }
+  ]
+}
