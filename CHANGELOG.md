@@ -6,6 +6,7 @@ line, because GitHub would show the line breaks.
 ## Unreleased
 
 - The sidebar can be resized with the mouse, and collapsed to its icons.
+- A bar at the bottom of the window has the engine, which was in the title bar, and a button that collapses the sidebar.
 
 ## 0.1.0 - 2026-12-30
 

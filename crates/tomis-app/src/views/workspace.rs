@@ -5,12 +5,13 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::sidebar::{COLLAPSED_WIDTH, Sidebar, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Axis, Context, DragMoveEvent, Empty, Entity, Pixels, Render, SharedString,
+    Anchor, AnyElement, Axis, Context, DragMoveEvent, Empty, Entity, Pixels, Render, SharedString,
     Subscription, Window, div, px, relative,
 };
 use tomis_engine::resources::{Image, Network, Volume};
@@ -179,7 +180,7 @@ impl Workspace {
                         .child(div().truncate().line_height(relative(1.5)).child(label))
                         .child(Icon::new(IconName::ChevronsUpDown).small()),
                 )
-                .dropdown_menu(move |mut menu, _, cx| {
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, cx| {
                     let (current, engines, searching) = {
                         let store = store.read(cx);
                         let engines: Vec<_> = store
@@ -230,14 +231,30 @@ impl Workspace {
         )
     }
 
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        TitleBar::new().child(
-            h_flex()
-                .min_w_0()
-                .gap_3()
-                .child(div().text_sm().font_medium().child(crate::APP_NAME))
-                .child(self.engine_switcher(cx)),
-        )
+    fn sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (icon, label) = if self.is_narrow {
+            (IconName::PanelLeftOpen, "Expand the sidebar")
+        } else {
+            (IconName::PanelLeftClose, "Collapse the sidebar")
+        };
+        Button::new("toggle-sidebar")
+            .small()
+            .ghost()
+            .icon(icon)
+            .tooltip(label)
+            .accessibility_label(label)
+            .aria_expanded(!self.is_narrow)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.is_narrow = !this.is_narrow;
+                cx.notify();
+            }))
+    }
+
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        StatusBar::new()
+            .flex_none()
+            .left(self.sidebar_toggle(cx))
+            .left(self.engine_switcher(cx))
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -246,11 +263,6 @@ impl Workspace {
         let sections: Vec<_> = sections
             .filter(|(section, ..)| section.is_offered(store))
             .collect();
-        let (icon, label) = if self.is_narrow {
-            (IconName::PanelLeftOpen, "Expand the sidebar")
-        } else {
-            (IconName::PanelLeftClose, "Collapse the sidebar")
-        };
         let is_small = self.is_narrow && self.has_small_icons;
         let icon_size = if is_small { px(16.) } else { px(20.) };
         // More would squeeze an icon when it's alone.
@@ -280,22 +292,7 @@ impl Workspace {
                             cx.notify();
                         }))
                 },
-            )))
-            .footer(
-                Button::new("toggle-sidebar")
-                    // As its icon, it couldn't be as big as those above it.
-                    .child(Icon::new(icon).size(icon_size))
-                    .px(padding)
-                    .when(self.is_narrow, |button| button.w_full())
-                    .tooltip(label)
-                    .accessibility_label(label)
-                    .aria_expanded(!self.is_narrow)
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.is_narrow = !this.is_narrow;
-                        cx.notify();
-                    })),
-            );
+            )));
         let edge = SidebarEdge {
             width_before: self.sidebar_width,
         };
@@ -345,6 +342,22 @@ impl Workspace {
             Section::Machines => self.machines.clone().into_any_element(),
         }
     }
+}
+
+fn title_bar() -> impl IntoElement {
+    // Inside the bar it would be centred next to the window's buttons.
+    let title = h_flex()
+        .absolute()
+        .inset_0()
+        .justify_center()
+        .text_sm()
+        .font_medium()
+        .child(crate::APP_NAME);
+    div()
+        .flex_none()
+        .relative()
+        .child(TitleBar::new())
+        .child(title)
 }
 
 fn name(engine: &Engine) -> String {
@@ -448,7 +461,8 @@ impl Render for Workspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.title_bar(cx))
+            .child(title_bar())
             .child(body)
+            .child(self.status_bar(cx))
     }
 }

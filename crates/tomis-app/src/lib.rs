@@ -66,7 +66,7 @@ pub fn open_window(
             title: Some(APP_NAME.into()),
             ..TitleBar::title_bar_options()
         }),
-        // The app draws its title bar everywhere, because the engine is picked there.
+        // The app draws its title bar everywhere, so that it looks the same.
         window_decorations: Some(WindowDecorations::Client),
         app_id: Some(APP_ID.into()),
         ..TitleBar::window_options()

@@ -233,8 +233,7 @@ fn reconnect() {
     tour.wait_for_label(&created);
     // Some desktops, such as GNOME, draw no title bar if the app doesn't.
     tour.update(|window, _| {
-        let switcher = window.within("title-bar").find("switch-engine");
-        assert!(switcher.visible());
+        assert!(window.find("title-bar").visible());
     });
     tour.click("switch-engine");
     tour.wait_for_label("Look again");
