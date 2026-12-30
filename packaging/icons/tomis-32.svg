@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- tomis.svg redrawn for 32 pixels: one pixel is 16 units. -->
+  <defs>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b4965"/>
+      <stop offset="1" stop-color="#0b2538"/>
+    </linearGradient>
+  </defs>
+  <rect x="32" y="32" width="448" height="448" rx="100" fill="url(#sea)"/>
+  <path d="M96 80H416V112H96z" fill="#f4b942"/>
+  <path d="M152 128H360A56 56 0 1 1 320 224V384H192V224A56 56 0 1 1 152 128z" fill="#f3ead7"/>
+  <path d="M144 160H368V176H144zM128 176H144V208H128zM144 192H160V208H144zM368 176H384V208H368zM352 192H368V208H352z" fill="#12334a"/>
+  <path d="M224 224H240V368H224zM272 224H288V368H272z" fill="#12334a"/>
+  <path d="M176 400H336V432H176z" fill="#f3ead7"/>
+</svg>
