@@ -584,6 +584,17 @@ fn a_volume_is_read_and_stays_as_it_is() {
     assert!(read.into_inner() > 0);
     let nothing = sandbox.block_on(engine.volume_files(&empty, &AtomicU64::new(0)));
     assert_eq!(nothing.expect("read the volume"), []);
+    // At the same time, and while the last ones are still cleaned up.
+    for _ in 0..5 {
+        let count = AtomicU64::new(0);
+        let (one, two) = sandbox.block_on(async {
+            tokio::join!(
+                engine.volume_files(&volume, &count),
+                engine.volume_files(&volume, &count)
+            )
+        });
+        assert_eq!(one.expect("read the volume"), two.expect("read the volume"));
+    }
     // Stopped halfway, wherever that is.
     for wait in [0, 20, 100, 200] {
         sandbox.block_on(async {

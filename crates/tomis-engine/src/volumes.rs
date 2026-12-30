@@ -1,8 +1,9 @@
 //! Looks into volumes. Engines only do that through a container, so this makes
-//! one that never starts, from an image with nothing in it. That way it doesn't
+//! one that never starts, from an image with next to nothing in it. That way it doesn't
 //! need any of the user's images, and the volume stays as it is.
 
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bollard::Docker;
 use bollard::models::{ContainerCreateBody, HostConfig};
@@ -19,8 +20,26 @@ use crate::{Error, Result};
 
 /// Where the container has the volume.
 const FOLDER: &str = "/tomis-volume";
-/// The end of an archive, with nothing before it.
-const EMPTY_ARCHIVE: [u8; 1024] = [0; 1024];
+
+/// What the image is made of. Engines keep equal contents only once, and
+/// Podman can mix up an image that's being made with an equal one that's being
+/// removed. So each has an empty file with a name of its own.
+fn content() -> std::io::Result<Vec<u8>> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let name = format!(
+        "{}-{}-{}",
+        std::process::id(),
+        now.unwrap_or_default().as_nanos(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o644);
+    header.set_size(0);
+    archive.append_data(&mut header, name, std::io::empty())?;
+    archive.into_inner()
+}
 
 impl Engine {
     /// The files in a volume. The engine has to send all their contents for
@@ -51,14 +70,15 @@ impl Reader {
         // The container would bring back a volume that's gone.
         docker.inspect_volume(&volume).await?;
         let options = CreateImageOptionsBuilder::default().from_src("-").build();
-        let content = bollard::body_full(EMPTY_ARCHIVE.to_vec().into());
+        let content = bollard::body_full(content()?.into());
         let answers: Vec<_> = docker
             .create_image(Some(options), Some(content), None)
             .try_collect()
             .await?;
         let image = answers.into_iter().rev().find_map(|answer| answer.status);
-        let image = image
-            .ok_or_else(|| Error::Connection("The engine didn't make an empty image.".into()))?;
+        let image = image.ok_or_else(|| {
+            Error::Connection("The engine didn't make an image to read the volume with.".into())
+        })?;
         let id = image.trim_start_matches("sha256:");
         let reader = Self {
             name: format!("tomis-reader-{}", id.get(..12).unwrap_or(id)),
