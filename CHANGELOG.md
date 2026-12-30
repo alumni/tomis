@@ -1,0 +1,39 @@
+# Changelog
+
+Each release's notes on GitHub are its section here. Every point stays on one
+line, because GitHub would show the line breaks.
+
+## 0.1.0 - 2026-12-30
+
+The first release of Tomis, a native desktop app for managing containers with Docker and Podman on Linux, Windows and macOS.
+
+### Engines
+
+- Finds Docker and Podman by itself, through Docker contexts, Podman machines and `DOCKER_HOST`.
+- Switches between engines from the title bar, and reconnects when one stops answering.
+- Suggests how to start an engine when none is running.
+
+### Containers
+
+- Lists containers, sorted and filtered as you like, and follows changes as they happen.
+- Starts, stops, restarts, pauses, kills and removes them.
+- Creates them from a form with ports, variables, folders, volumes, a network and limits, and shows the same thing as a command.
+- Shows a container's settings, its logs with search, and charts of its CPU, memory, network and disk use.
+- Opens a terminal in a running container, with scrollback and copying.
+
+### Images, volumes and networks
+
+- Lists them with the containers that use them, and shows their details.
+- Removes them one by one, or all that are unused, after showing exactly what goes.
+- Pulls images, with progress for every layer.
+
+### Compose and Podman
+
+- Lists Compose projects, and brings one up or down from its file. This needs Docker Compose or podman-compose.
+- Manages pods and Podman machines.
+
+### Known limits
+
+- Tomis can't yet use engines on other computers, sign in to registries or build images.
+- It has been used on Linux x64 with Podman. The other systems and Docker have had much less testing.
+- The Windows and macOS apps aren't signed by a registered developer, so both systems warn about them the first time.

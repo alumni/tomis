@@ -1,5 +1,5 @@
-# Pushing a tag such as v0.1.0 prepares a release. It stays a draft until
-# someone has tried the installers and publishes it.
+# Pushing a tag such as v0.1.0 publishes a release with the installers for every
+# system. Nothing else starts this, so every release has a tag.
 name: Release
 
 on:
@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  version:
+  # Before the long builds, so a mistake shows at once.
+  check:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -18,27 +19,39 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "$GITHUB_REF_NAME" = "v$version" ]
+      - name: The changelog describes it
+        run: packaging/release-notes.sh "${GITHUB_REF_NAME#v}"
 
   package:
-    needs: version
+    needs: check
     uses: ./.github/workflows/package.yml
 
-  draft:
+  # Only runs if every system's packages were built.
+  publish:
     needs: package
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: tomis-*
           merge-multiple: true
-      - name: Create the draft
-        working-directory: dist
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
         run: |
-          sha256sum * > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" * --draft --verify-tag \
-            --title "Tomis ${GITHUB_REF_NAME#v}" --generate-notes
+          version=${GITHUB_REF_NAME#v}
+          {
+            packaging/release-notes.sh "$version"
+            echo
+            echo "[How to install Tomis]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#installing)"
+          } > notes.md
+          options=()
+          # A version such as 0.2.0-beta.1 isn't offered as the latest one.
+          if [[ $version == *-* ]]; then options+=(--prerelease); fi
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "Tomis $version" --notes-file notes.md "${options[@]}"

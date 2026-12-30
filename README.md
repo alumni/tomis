@@ -83,9 +83,10 @@ the pictures in `docs`; it needs `shop-web` and similar names to be free.
 
 ## Releasing
 
-Set the version in `Cargo.toml`, commit it and push a tag such as `v0.1.0`. The
-workflow builds the installers for every system and puts them in a draft
-release. Try them, then publish it.
+Set the version in `Cargo.toml`, describe it in `CHANGELOG.md` and push both to
+`main`. Once CI has passed there, push a tag such as `v0.1.0`. The workflow
+builds the installers for every system and publishes them as a release, with
+that part of the changelog as its notes.
 
 ## Layout
 
