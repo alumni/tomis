@@ -1,4 +1,4 @@
-//! Which files each step of an image's build changed.
+//! The files of an image, and which step of its build changed them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Cursor, Read};
@@ -26,6 +26,35 @@ pub struct FileChange {
     pub is_folder: bool,
     /// How much it takes up in this layer.
     pub size: u64,
+}
+
+/// Something a container of the image finds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageFile {
+    /// Without a slash at the start.
+    pub path: String,
+    pub is_folder: bool,
+    pub size: u64,
+    /// The step that wrote it last, counted from 0.
+    pub step: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImageFiles {
+    /// What each step changed, and `None` for those that can't.
+    pub steps: Vec<Option<Vec<FileChange>>>,
+    /// What's there in the end, sorted by path.
+    pub all: Vec<ImageFile>,
+}
+
+/// What there is after some of the layers, by path.
+type Known = BTreeMap<String, Kept>;
+
+#[derive(Clone, Copy, Debug)]
+struct Kept {
+    is_folder: bool,
+    size: u64,
+    step: usize,
 }
 
 /// Reads what another task sends, and ends when that's gone.
@@ -90,7 +119,7 @@ struct Step {
 
 /// Reads an exported image from start to end. What says how its parts belong
 /// together can come last, so everything that may matter is kept until then.
-pub(crate) fn read(image: impl Read) -> io::Result<Vec<Option<Vec<FileChange>>>> {
+pub(crate) fn read(image: impl Read) -> io::Result<ImageFiles> {
     let mut documents = HashMap::new();
     let mut layers = HashMap::new();
     let mut links = HashMap::new();
@@ -130,17 +159,31 @@ pub(crate) fn read(image: impl Read) -> io::Result<Vec<Option<Vec<FileChange>>>>
     let manifests: Vec<Manifest> = document(&documents, "manifest.json")?;
     let manifest = manifests.first().ok_or_else(|| missing("manifest"))?;
     let config: Config = document(&documents, &manifest.config)?;
-    let mut files = BTreeMap::new();
-    let mut changed = Vec::new();
-    for name in &manifest.layers {
+    let with_files = steps_with_files(&config.history, manifest.layers.len())?;
+    let mut known = Known::new();
+    let mut steps = Vec::new();
+    for (name, step) in manifest.layers.iter().zip(with_files) {
         let name = links.get(name).unwrap_or(name);
         match layers.get(name) {
-            Some(Ok(entries)) => changed.push(changes(entries, &mut files)),
+            Some(Ok(entries)) => {
+                steps.resize(step, None);
+                steps.push(Some(changes(entries, step, &mut known)));
+            }
             Some(Err(error)) => return Err(io::Error::new(error.kind(), error.to_string())),
             None => return Err(missing(name)),
         }
     }
-    steps(&config.history, changed)
+    steps.resize(steps.len().max(config.history.len()), None);
+    let all = known.into_iter().map(|(path, kept)| ImageFile {
+        path,
+        is_folder: kept.is_folder,
+        size: kept.size,
+        step: kept.step,
+    });
+    Ok(ImageFiles {
+        steps,
+        all: all.collect(),
+    })
 }
 
 fn document<T: for<'a> Deserialize<'a>>(
@@ -183,8 +226,8 @@ fn entries(layer: impl Read) -> io::Result<Vec<Entry>> {
 }
 
 /// Compares a layer with the files there were before, and brings those up to
-/// date. They're kept with whether they're folders.
-fn changes(entries: &[Entry], files: &mut BTreeMap<String, bool>) -> Vec<FileChange> {
+/// date.
+fn changes(entries: &[Entry], step: usize, files: &mut Known) -> Vec<FileChange> {
     const DELETED: &str = ".wh.";
     /// The folder doesn't show what it had in earlier layers.
     const EMPTIED: &str = ".wh..wh..opq";
@@ -206,8 +249,8 @@ fn changes(entries: &[Entry], files: &mut BTreeMap<String, bool>) -> Vec<FileCha
             }
             let path = format!("{folder}{name}");
             let below = take_below(files, &format!("{path}/"));
-            if let Some(is_folder) = files.remove(&path) {
-                hidden.insert(path, is_folder);
+            if let Some(kept) = files.remove(&path) {
+                hidden.insert(path, kept);
             }
             hidden.extend(below);
         } else {
@@ -218,12 +261,25 @@ fn changes(entries: &[Entry], files: &mut BTreeMap<String, bool>) -> Vec<FileCha
         let before = hidden
             .remove(&entry.path)
             .or_else(|| files.get(&entry.path).copied());
-        files.insert(entry.path.clone(), entry.is_folder);
-        let kind = match before {
-            None => FileChangeKind::Added,
+        let was_folder = before.is_some_and(|kept| kept.is_folder);
+        if was_folder && entry.is_folder {
             // It's only here because something in it changed.
-            Some(true) if entry.is_folder => continue,
-            Some(_) => FileChangeKind::Changed,
+            files.extend(before.map(|kept| (entry.path.clone(), kept)));
+            continue;
+        }
+        if was_folder {
+            hidden.extend(take_below(files, &format!("{}/", entry.path)));
+        }
+        let kept = Kept {
+            is_folder: entry.is_folder,
+            size: entry.size,
+            step,
+        };
+        files.insert(entry.path.clone(), kept);
+        let kind = if before.is_some() {
+            FileChangeKind::Changed
+        } else {
+            FileChangeKind::Added
         };
         changes.push(FileChange {
             path: entry.path.clone(),
@@ -234,7 +290,7 @@ fn changes(entries: &[Entry], files: &mut BTreeMap<String, bool>) -> Vec<FileCha
     }
     // A deleted folder says enough about what was in it.
     let mut last: Option<String> = None;
-    for (path, is_folder) in hidden {
+    for (path, Kept { is_folder, .. }) in hidden {
         if last.as_ref().is_some_and(|last| path.starts_with(last)) {
             continue;
         }
@@ -250,12 +306,12 @@ fn changes(entries: &[Entry], files: &mut BTreeMap<String, bool>) -> Vec<FileCha
 }
 
 /// Removes everything whose path starts like this, except for the start itself.
-fn take_below(files: &mut BTreeMap<String, bool>, start: &str) -> Vec<(String, bool)> {
+fn take_below(files: &mut Known, start: &str) -> Vec<(String, Kept)> {
     let after = (Bound::Excluded(start.to_owned()), Bound::Unbounded);
     let paths: Vec<_> = files
         .range(after)
         .take_while(|(path, _)| path.starts_with(start))
-        .map(|(path, is_folder)| (path.clone(), *is_folder))
+        .map(|(path, kept)| (path.clone(), *kept))
         .collect();
     for (path, _) in &paths {
         files.remove(path);
@@ -263,31 +319,24 @@ fn take_below(files: &mut BTreeMap<String, bool>, start: &str) -> Vec<(String, b
     paths
 }
 
-fn steps(
-    history: &[Step],
-    layers: Vec<Vec<FileChange>>,
-) -> io::Result<Vec<Option<Vec<FileChange>>>> {
+/// Which steps the layers belong to.
+fn steps_with_files(history: &[Step], layers: usize) -> io::Result<Vec<usize>> {
     if history.is_empty() {
-        return Ok(layers.into_iter().map(Some).collect());
+        return Ok((0..layers).collect());
     }
-    let count = history.iter().filter(|step| !step.empty_layer).count();
-    if count != layers.len() {
-        return Err(io::Error::new(
+    let steps = history.iter().enumerate();
+    let steps: Vec<_> = steps
+        .filter(|(_, step)| !step.empty_layer)
+        .map(|(index, _)| index)
+        .collect();
+    if steps.len() == layers {
+        Ok(steps)
+    } else {
+        Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "it doesn't say which step its files belong to",
-        ));
+        ))
     }
-    let mut layers = layers.into_iter();
-    Ok(history
-        .iter()
-        .map(|step| {
-            if step.empty_layer {
-                None
-            } else {
-                layers.next()
-            }
-        })
-        .collect())
 }
 
 #[cfg(test)]
@@ -363,7 +412,7 @@ mod tests {
             ("blobs/c", CONFIG),
             ("manifest.json", MANIFEST),
         ]);
-        let steps = read(&image[..]).expect("read");
+        let ImageFiles { steps, all } = read(&image[..]).expect("read");
         assert_eq!(steps.len(), 4);
         assert!(steps[1].is_none());
         let step = |index: usize| found(steps[index].as_deref().expect("files"));
@@ -379,11 +428,23 @@ mod tests {
             ]
         );
         assert_eq!(step(3), [("etc/c", Added, 0), ("etc/a", Deleted, 0)]);
+        let all: Vec<_> = all
+            .iter()
+            .map(|file| (file.path.as_str(), file.is_folder, file.size, file.step))
+            .collect();
+        assert_eq!(
+            all,
+            [
+                ("etc", true, 0, 0),
+                ("etc/c", false, 0, 3),
+                ("new", false, 1, 2)
+            ]
+        );
     }
 
     #[test]
     fn a_replaced_folder_is_not_deleted() {
-        let mut files = BTreeMap::new();
+        let mut files = Known::new();
         let entry = |path: &str, is_folder| Entry {
             path: path.to_owned(),
             is_folder,
@@ -391,11 +452,34 @@ mod tests {
         };
         changes(
             &[entry("a", true), entry("a/b", false), entry("ab", false)],
+            0,
             &mut files,
         );
-        let changes = changes(&[entry(".wh.a", false), entry("a", true)], &mut files);
+        let changes = changes(&[entry(".wh.a", false), entry("a", true)], 1, &mut files);
         assert_eq!(found(&changes), [("a/b", Deleted, 0)]);
         assert_eq!(files.keys().collect::<Vec<_>>(), ["a", "ab"]);
+    }
+
+    #[test]
+    fn a_link_in_place_of_a_folder_hides_what_was_in_it() {
+        let mut files = Known::new();
+        let entry = |path: &str, is_folder| Entry {
+            path: path.to_owned(),
+            is_folder,
+            size: 0,
+        };
+        let before = [
+            entry("lib", true),
+            entry("lib/x", false),
+            entry("lib64", true),
+        ];
+        changes(&before, 0, &mut files);
+        let changes = changes(&[entry("lib", false)], 1, &mut files);
+        assert_eq!(
+            found(&changes),
+            [("lib", Changed, 0), ("lib/x", Deleted, 0)]
+        );
+        assert_eq!(files.keys().collect::<Vec<_>>(), ["lib", "lib64"]);
     }
 
     #[test]
@@ -439,7 +523,9 @@ mod tests {
         builder
             .append_link(&mut header, "2/layer.tar", "../1/layer.tar")
             .expect("append");
-        let steps = read(&builder.into_inner().expect("finish")[..]).expect("read");
+        let steps = read(&builder.into_inner().expect("finish")[..])
+            .expect("read")
+            .steps;
         assert_eq!(steps.len(), 2);
         assert_eq!(
             found(steps[1].as_deref().expect("files")),

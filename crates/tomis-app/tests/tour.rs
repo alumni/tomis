@@ -311,6 +311,14 @@ fn resources() {
     });
     tour.pause();
     tour.save("layer-files");
+    // They were read already, so this doesn't ask.
+    tour.click_label("Files");
+    tour.click_label("etc");
+    tour.wait_for("the files of the image", |window, _| {
+        window.find_all_by_label("etc")[0].expanded() == Some(true)
+    });
+    tour.pause();
+    tour.save("image-files");
     tour.click("remove-resource");
     tour.close_dialog("ok");
     tour.wait_for("the image to go", |window, _| {

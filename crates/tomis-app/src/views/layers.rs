@@ -1,29 +1,21 @@
 //! The steps an image was built in, and how much each of them added.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, ListAlignment, ListState, Render, Role, SharedString, Task,
-    TestSupportExt as _, Window, div, list, px,
+    AnyElement, App, Context, Div, Entity, ListAlignment, ListState, Render, Role, SharedString,
+    Subscription, Task, TestSupportExt as _, Window, div, list, px,
 };
 use tomis_engine::{Engine, FileChangeKind, Layer};
 
+use super::contents::{self, Contents};
 use super::facts;
-use super::file_tree::{FileTree, Line};
+use super::file_tree::{self, FileTree, Line, chevron, color, describe, difference, number, size};
 use crate::{format, runtime};
-
-/// How often it says how much of the image was read.
-const PROGRESS: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Row {
@@ -36,26 +28,10 @@ enum Row {
     File(usize, Line),
 }
 
-/// The engine only tells which files there are by handing over the whole
-/// image, so that waits until someone wants to know.
-enum Files {
-    Unread,
-    Reading {
-        read: Arc<AtomicU64>,
-        /// Dropping them stops it.
-        _tasks: [Task<()>; 2],
-    },
-    Failed(SharedString),
-    /// `None` for steps that can't change any.
-    Read(Vec<Option<FileTree>>),
-}
-
 pub struct LayersView {
-    engine: Option<Engine>,
-    image: String,
+    contents: Entity<Contents>,
     /// In the order they were built.
     layers: Option<Result<Vec<Layer>, SharedString>>,
-    files: Files,
     /// Which steps are open.
     open: HashSet<usize>,
     /// Which folders are open in each step.
@@ -63,12 +39,18 @@ pub struct LayersView {
     rows: Vec<Row>,
     list: ListState,
     _loading: Task<()>,
+    _changes: Subscription,
 }
 
 impl LayersView {
-    pub fn new(engine: Option<Engine>, image: String, cx: &mut Context<Self>) -> Self {
-        let loading = engine.clone().map(|engine| {
-            let image = image.clone();
+    pub fn new(
+        engine: Option<Engine>,
+        image: String,
+        contents: Entity<Contents>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let changes = cx.observe(&contents, |this, _, cx| this.arrange(cx));
+        let loading = engine.map(|engine| {
             let loading = runtime::spawn(cx, async move { engine.layers(&image).await });
             cx.spawn(async move |this, cx| {
                 let loaded = loading.await;
@@ -80,15 +62,14 @@ impl LayersView {
             })
         });
         Self {
-            engine,
-            image,
+            contents,
             layers: None,
-            files: Files::Unread,
             open: HashSet::new(),
             open_folders: HashMap::new(),
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             _loading: loading.unwrap_or_else(|| Task::ready(())),
+            _changes: changes,
         }
     }
 
@@ -99,8 +80,20 @@ impl LayersView {
         }
     }
 
+    /// What each step changed, once that was read. It's an error if those
+    /// aren't the steps that are shown here.
+    fn changes<'a>(&self, cx: &'a App) -> Option<Result<&'a [Option<FileTree>], &'static str>> {
+        let steps = &self.contents.read(cx).files()?.steps;
+        Some(if steps.len() == self.layers().len() {
+            Ok(steps)
+        } else {
+            Err("The image doesn't say which step its files belong to.")
+        })
+    }
+
     /// Works out the rows again, and tells the list which ones are different.
     fn arrange(&mut self, cx: &mut Context<Self>) {
+        let changes = self.changes(cx);
         let mut rows = vec![Row::Summary];
         for (index, layer) in self.layers().iter().enumerate() {
             rows.push(Row::Step(index));
@@ -108,9 +101,9 @@ impl LayersView {
                 continue;
             }
             rows.push(Row::Instruction(index));
-            match &self.files {
-                Files::Read(steps) => {
-                    if let Some(tree) = steps.get(index).and_then(Option::as_ref) {
+            match changes {
+                Some(Ok(steps)) => {
+                    if let Some(tree) = &steps[index] {
                         rows.push(Row::Files(index));
                         let none = HashSet::new();
                         let open = self.open_folders.get(&index).unwrap_or(&none);
@@ -140,47 +133,6 @@ impl LayersView {
         if !open.remove(&folder) {
             open.insert(folder);
         }
-        self.arrange(cx);
-    }
-
-    fn read_files(&mut self, cx: &mut Context<Self>) {
-        let Some(engine) = self.engine.clone() else {
-            return;
-        };
-        let image = self.image.clone();
-        let read = Arc::new(AtomicU64::new(0));
-        let counter = read.clone();
-        let reading = runtime::spawn(cx, async move {
-            let steps = engine.layer_files(&image, &counter).await?;
-            let trees = steps.into_iter().map(|changes| changes.map(FileTree::new));
-            Ok::<_, tomis_engine::Error>(trees.collect::<Vec<_>>())
-        });
-        let finish = cx.spawn(async move |this, cx| {
-            let result = reading.await;
-            this.update(cx, |this, cx| {
-                this.files = match result {
-                    Ok(steps) if steps.len() == this.layers().len() => Files::Read(steps),
-                    Ok(_) => Files::Failed(
-                        "The image doesn't say which step its files belong to.".into(),
-                    ),
-                    Err(error) => Files::Failed(error.to_string().into()),
-                };
-                this.arrange(cx);
-            })
-            .ok();
-        });
-        let progress = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(PROGRESS).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
-                }
-            }
-        });
-        self.files = Files::Reading {
-            read,
-            _tasks: [finish, progress],
-        };
         self.arrange(cx);
     }
 
@@ -244,134 +196,54 @@ impl LayersView {
     }
 
     fn files(&self, step: usize, cx: &Context<Self>) -> Div {
-        let muted = cx.theme().muted_foreground;
         let row = h_flex().px_4().py_1().gap_3();
-        let button = |label: &'static str| Button::new(("read-files", step)).label(label).small();
-        match &self.files {
-            Files::Unread => row
-                .child(
-                    button("Show files")
-                        .on_click(cx.listener(|this, _, _, cx| this.read_files(cx))),
-                )
-                .child(
-                    div()
-                        .text_color(muted)
-                        .child("This reads the whole image, which can take a while."),
-                ),
-            Files::Reading { read, .. } => {
-                let read = format::size(read.load(Ordering::Relaxed));
-                row.child(button("Stop").on_click(cx.listener(|this, _, _, cx| {
-                    this.files = Files::Unread;
-                    this.arrange(cx);
-                })))
-                .child(Spinner::new().small())
-                .child(
-                    div()
-                        .text_color(muted)
-                        .child(format!("Reading the image, {read} so far…")),
-                )
-            }
-            Files::Failed(problem) => row
-                .child(
-                    button("Try again").on_click(cx.listener(|this, _, _, cx| this.read_files(cx))),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(cx.theme().danger)
-                        .child(problem.clone()),
-                ),
-            Files::Read(steps) => {
-                let counts = steps[step].as_ref().map(|tree| tree.counts);
-                let counts = KINDS
-                    .into_iter()
-                    .zip(counts.unwrap_or_default())
-                    .filter(|(_, count)| *count > 0);
-                let counts: Vec<_> = counts
-                    .map(|(kind, count)| {
-                        let (mark, word) = describe(kind);
-                        h_flex()
-                            .gap_1()
-                            .child(div().text_color(color(kind, cx)).child(mark))
-                            .child(format!("{count} {word}"))
-                    })
-                    .collect();
-                if counts.is_empty() {
-                    row.text_color(muted).child("It changed no files.")
-                } else {
-                    row.children(counts)
-                }
-            }
+        let steps = match self.changes(cx) {
+            None => return contents::offer(&self.contents, ("read-files", step), cx),
+            Some(Err(problem)) => return row.text_color(cx.theme().danger).child(problem),
+            Some(Ok(steps)) => steps,
+        };
+        let counts = steps[step].as_ref().map(|tree| tree.counts);
+        let counts = KINDS
+            .into_iter()
+            .zip(counts.unwrap_or_default())
+            .filter(|(_, count)| *count > 0);
+        let counts: Vec<_> = counts
+            .map(|(kind, count)| {
+                let (mark, word) = describe(kind);
+                h_flex()
+                    .gap_1()
+                    .child(div().text_color(color(kind, cx)).child(mark))
+                    .child(format!("{count} {word}"))
+            })
+            .collect();
+        if counts.is_empty() {
+            row.text_color(cx.theme().muted_foreground)
+                .child("It changed no files.")
+        } else {
+            row.children(counts)
         }
     }
 
     fn file(&self, step: usize, line: &Line, cx: &Context<Self>) -> AnyElement {
-        let Files::Read(steps) = &self.files else {
+        let Some(Ok(steps)) = self.changes(cx) else {
             return div().into_any_element();
         };
         let Some(tree) = &steps[step] else {
             return div().into_any_element();
         };
-        let node = tree.node(line.node);
         let folder = line.node;
         let is_open = self
             .open_folders
             .get(&step)
             .is_some_and(|open| open.contains(&folder));
-        let can_open = tree.has_children(folder);
-        let label = match node.kind {
-            Some(kind) => format!("{}, {}", line.name, describe(kind).1),
-            None => line.name.to_string(),
-        };
-        h_flex()
-            .id(SharedString::from(format!("file-{step}-{folder}")))
-            .test_support()
-            .aria_label(label)
-            .px_4()
-            .py_0p5()
-            .gap_3()
-            .hover(|row| row.bg(cx.theme().muted))
-            .when(can_open, |row| {
-                row.role(Role::Button)
-                    .aria_expanded(is_open)
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.toggle_folder(step, folder, cx)),
-                    )
-            })
+        file_tree::row(format!("file-{step}-{folder}"), tree, line, is_open, cx)
             // Puts the sizes below those of the steps.
-            .child(div().flex_none().w(px(50.)))
-            .child(size(node.size, cx))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(10.))
-                    .when_some(node.kind, |mark, kind| {
-                        mark.text_color(color(kind, cx)).child(describe(kind).0)
-                    }),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .pl(px(16. * line.depth as f32))
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_xs()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(16.))
-                            .text_color(cx.theme().muted_foreground)
-                            .when(can_open, |cell| cell.child(chevron(is_open))),
-                    )
-                    .child(div().truncate().child(if node.is_folder {
-                        format!("{}/", line.name).into()
-                    } else {
-                        line.name.clone()
-                    })),
-            )
+            .pl(px(78.))
+            .when(tree.has_children(folder), |row| {
+                row.on_click(
+                    cx.listener(move |this, _, _, cx| this.toggle_folder(step, folder, cx)),
+                )
+            })
             .into_any_element()
     }
 }
@@ -382,58 +254,10 @@ const KINDS: [FileChangeKind; 3] = [
     FileChangeKind::Deleted,
 ];
 
-fn describe(kind: FileChangeKind) -> (&'static str, &'static str) {
-    match kind {
-        FileChangeKind::Added => ("+", "added"),
-        FileChangeKind::Changed => ("~", "changed"),
-        FileChangeKind::Deleted => ("−", "deleted"),
-    }
-}
-
-fn color(kind: FileChangeKind, cx: &Context<LayersView>) -> gpui_kit::Hsla {
-    match kind {
-        FileChangeKind::Added => cx.theme().success,
-        FileChangeKind::Changed => cx.theme().warning,
-        FileChangeKind::Deleted => cx.theme().danger,
-    }
-}
-
-fn chevron(is_open: bool) -> Icon {
-    let icon = if is_open {
-        IconName::ChevronDown
-    } else {
-        IconName::ChevronRight
-    };
-    Icon::new(icon).small()
-}
-
-fn number(width: f32) -> Div {
-    div().flex_none().w(px(width)).text_right()
-}
-
-fn size(size: u64, cx: &Context<LayersView>) -> Div {
-    let cell = number(64.);
-    if size == 0 {
-        cell.text_color(cx.theme().muted_foreground).child("–")
-    } else {
-        cell.child(format::size(size))
-    }
-}
-
 /// Whether it's worth offering to look. A command can also delete files, or
 /// add empty ones, and then it has no size.
 fn may_have_files(layer: &Layer) -> bool {
     layer.size > 0 || layer.instruction.starts_with("RUN ")
-}
-
-/// Which of the old rows have to be replaced, and by how many.
-fn difference(old: &[Row], new: &[Row]) -> (std::ops::Range<usize>, usize) {
-    let same = |(old, new): &(&Row, &Row)| old == new;
-    let start = old.iter().zip(new).take_while(same).count();
-    let (old_rest, new_rest) = (&old[start..], &new[start..]);
-    let end = old_rest.iter().rev().zip(new_rest.iter().rev());
-    let end = end.take_while(same).count();
-    (start..old.len() - end, new_rest.len() - end)
 }
 
 /// The whole instruction, on as many lines as it needs.

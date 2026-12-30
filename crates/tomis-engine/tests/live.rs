@@ -10,7 +10,9 @@ use tomis_engine::create::{Draft, MountDraft, PortDraft, Restart};
 use tomis_engine::model::ContainerState;
 use tomis_engine::pods::PodState;
 use tomis_engine::resources::Volume;
-use tomis_engine::{Change, ContainerAction, EngineKind, Error, FileChangeKind, Target};
+use tomis_engine::{
+    Change, ContainerAction, EngineKind, Error, FileChangeKind, ImageFiles, Target,
+};
 use tomis_testing::Sandbox;
 
 #[test]
@@ -509,8 +511,8 @@ fn layers_tell_which_files_they_changed() {
     std::thread::sleep(Duration::from_millis(500));
     let image = sandbox.image("app", &base);
     let read = AtomicU64::new(0);
-    let files = sandbox.block_on(engine.layer_files(&image, &read));
-    let files = files.expect("read the files");
+    let files = sandbox.block_on(engine.image_files(&image, &read));
+    let ImageFiles { steps: files, all } = files.expect("read the files");
     let layers = sandbox.block_on(engine.layers(&image)).expect("layers");
     assert_eq!(files.len(), layers.len());
     assert!(read.into_inner() > layers.iter().map(|layer| layer.size).sum());
@@ -532,10 +534,16 @@ fn layers_tell_which_files_they_changed() {
     );
     assert!(find("etc").is_none(), "only what's in it changed");
 
+    let find = |path: &str| all.iter().find(|file| file.path == path);
+    let added = find("made/file").expect("the new file");
+    assert_eq!((added.size, added.step), (6, files.len() - 1));
+    assert_eq!(find("bin/sh").map(|file| file.step), Some(0));
+    assert!(find("etc/group").is_none(), "it was deleted");
+
     let missing = "localhost/tomis-test-nothing:1";
     assert!(
         sandbox
-            .block_on(engine.layer_files(missing, &AtomicU64::new(0)))
+            .block_on(engine.image_files(missing, &AtomicU64::new(0)))
             .is_err()
     );
 }

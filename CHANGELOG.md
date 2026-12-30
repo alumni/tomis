@@ -8,6 +8,7 @@ line, because GitHub would show the line breaks.
 - The sidebar can be resized with the mouse, and collapsed to its icons. Double-clicking its edge does that as well, and brings the names back.
 - A bar at the bottom of the window has the engine, which was in the title bar, and a button that collapses the sidebar.
 - An image's new Layers tab shows the steps it was built in, how much each of them added, and which files they added, changed or deleted.
+- An image's new Files tab shows the files its containers start with, how large they are, and the step that wrote each of them.
 - The theme can be light, dark or the same as the system's. A button in the title bar changes it.
 - The theme and what the sidebar looks like are kept in a settings file, so they're the same the next time.
 

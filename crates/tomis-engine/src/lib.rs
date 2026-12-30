@@ -22,7 +22,7 @@ pub use advice::{Advice, advice};
 pub use client::{Change, ContainerAction, Engine, EngineInfo, EngineKind, ExecSession};
 pub use details::ContainerDetails;
 pub use discovery::{Candidate, Endpoint, Environment, Probe, ProbeFailure, discover};
-pub use files::{FileChange, FileChangeKind};
+pub use files::{FileChange, FileChangeKind, ImageFile, ImageFiles};
 pub use layers::Layer;
 pub use logs::LogLine;
 pub use pull::PullProgress;

@@ -21,7 +21,7 @@ use tokio::io::AsyncWrite;
 use crate::create::NewContainer;
 use crate::details::ContainerDetails;
 use crate::discovery::Endpoint;
-use crate::files::{self, FileChange};
+use crate::files::{self, ImageFiles};
 use crate::layers::Layer;
 use crate::logs::{LineSplitter, LogLine};
 use crate::model::{Container, ContainerState};
@@ -252,14 +252,10 @@ impl Engine {
         Ok(history.into_iter().rev().map(Layer::from).collect())
     }
 
-    /// Which files each step of `layers` changed, and `None` for those that
-    /// can't. The engine has to export the whole image for this. `read` counts
+    /// The files of an image, and which of them each step of `layers` changed.
+    /// The engine has to export the whole image for this. `read` counts
     /// the bytes so far. Dropping the future stops the export.
-    pub async fn layer_files(
-        &self,
-        image: &str,
-        read: &AtomicU64,
-    ) -> Result<Vec<Option<Vec<FileChange>>>> {
+    pub async fn image_files(&self, image: &str, read: &AtomicU64) -> Result<ImageFiles> {
         let docker = self.docker.clone().with_timeout(EXPORT_TIMEOUT);
         let mut export = Box::pin(docker.export_image(image, None::<ExportImageOptions>));
         let (sender, receiver) = tokio::sync::mpsc::channel(16);

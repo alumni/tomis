@@ -26,6 +26,8 @@ use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Details, Target};
 
 use super::containers::split;
+use super::contents::Contents;
+use super::files::FilesView;
 use super::layers::LayersView;
 use super::list::{List, Row, Selected, compare_text};
 use super::{create, facts, pulls};
@@ -588,6 +590,7 @@ struct Closed;
 enum Page {
     Overview,
     Layers,
+    Files,
     Inspect,
 }
 
@@ -597,8 +600,9 @@ struct ResourcePanel<R: Resource> {
     page: Page,
     details: Option<Result<Details, SharedString>>,
     json: Entity<EditorState>,
-    /// Only images have them.
+    /// Only images have these two.
     layers: Option<Entity<LayersView>>,
+    files: Option<Entity<FilesView>>,
     _loading: Task<()>,
 }
 
@@ -613,12 +617,16 @@ impl<R: Resource> ResourcePanel<R> {
     ) -> Self {
         let json = cx.new(|cx| EditorState::new(window, cx).language("json"));
         let target = row.target();
-        let layers = match &target {
+        let (layers, files) = match &target {
             Target::Image(name) => {
                 let engine = store.read(cx).current().cloned();
-                Some(cx.new(|cx| LayersView::new(engine, name.clone(), cx)))
+                // Shared, so the image is read only once.
+                let contents = cx.new(|_| Contents::new(engine.clone(), name.clone()));
+                let files = cx.new(|cx| FilesView::new(contents.clone(), cx));
+                let layers = cx.new(|cx| LayersView::new(engine, name.clone(), contents, cx));
+                (Some(layers), Some(files))
             }
-            _ => None,
+            _ => (None, None),
         };
         let loading = store.read(cx).current().cloned().map(|engine| {
             let loading = runtime::spawn(cx, async move { engine.details(&target).await });
@@ -643,6 +651,7 @@ impl<R: Resource> ResourcePanel<R> {
             details: None,
             json,
             layers,
+            files,
             _loading: loading.unwrap_or_else(|| Task::ready(())),
         }
     }
@@ -651,6 +660,7 @@ impl<R: Resource> ResourcePanel<R> {
         let mut pages = vec![(Page::Overview, "Overview"), (Page::Inspect, "Inspect")];
         if self.layers.is_some() {
             pages.insert(1, (Page::Layers, "Layers"));
+            pages.insert(2, (Page::Files, "Files"));
         }
         pages
     }
@@ -688,6 +698,10 @@ impl<R: Resource> Render for ResourcePanel<R> {
             Page::Layers => div()
                 .size_full()
                 .children(self.layers.clone())
+                .into_any_element(),
+            Page::Files => div()
+                .size_full()
+                .children(self.files.clone())
                 .into_any_element(),
             Page::Inspect => Editor::new(&self.json)
                 .readonly(true)
