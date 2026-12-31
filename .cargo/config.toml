@@ -1,0 +1,4 @@
+# The same as minimumReleaseAge in .github/renovate.json, so that a release
+# that turns out to be bad can be noticed before it's used here.
+[registry]
+global-min-publish-age = "3 days"
