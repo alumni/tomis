@@ -765,17 +765,26 @@ fn a_compose_project_goes_up_and_down() {
     assert_eq!(volumes(&up.name), 0);
 
     let text = std::fs::read_to_string(&file).expect("read the file");
-    let idle = "services:\n  idle:\n    extends: { service: web }\n";
-    std::fs::write(&file, text.replacen("services:\n", idle, 1)).expect("add a service");
+    let more = "services:
+  idle:
+    extends: { service: web }
+  debug:
+    extends: { service: web }
+    profiles: [debug]
+";
+    std::fs::write(&file, text.replacen("services:\n", more, 1)).expect("add services");
     let services = tools.services(&source, Some(&up.name), engine.endpoint());
     let services = sandbox.block_on(services).expect("list the services");
-    assert_eq!(services, ["idle", "web"]);
-    let action = ComposeAction::UpService("web".to_owned());
-    run(&source, Some(&up.name), action);
-    let one = project().expect("one service is up");
-    let compose = one.containers.iter().map(|one| one.compose.as_ref());
-    let running: Vec<_> = compose.map(|one| one.map(|one| &*one.service)).collect();
-    assert_eq!(running, [Some("web")]);
-    run(&source, Some(&up.name), down(true));
-    assert!(project().is_none());
+    assert_eq!(services, ["debug", "idle", "web"]);
+    // The one in a profile can be started by itself, and doesn't stay behind.
+    for service in ["web", "debug"] {
+        let action = ComposeAction::UpService(service.to_owned());
+        run(&source, Some(&up.name), action);
+        let one = project().expect("one service is up");
+        let compose = one.containers.iter().map(|one| one.compose.as_ref());
+        let running: Vec<_> = compose.map(|one| one.map(|one| &*one.service)).collect();
+        assert_eq!(running, [Some(service)]);
+        run(&source, Some(&up.name), down(true));
+        assert!(project().is_none());
+    }
 }

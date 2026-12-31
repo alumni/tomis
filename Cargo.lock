@@ -7690,6 +7690,7 @@ dependencies = [
  "hyper-util",
  "jiff 1.1.1",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "shlex",
  "tar",

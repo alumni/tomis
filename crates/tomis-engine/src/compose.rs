@@ -2,11 +2,13 @@
 //! are recognised by their containers' labels; the files are left to the
 //! Compose tools.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::{Stream, StreamExt as _, future, stream};
+use serde::Deserialize;
+use serde_saphyr::DuplicateKeyPolicy;
 use tokio::process::Command;
 
 use crate::client::EngineKind;
@@ -122,6 +124,69 @@ impl Source {
             let name: String = name.chars().filter(is_allowed).collect();
             name.trim_start_matches(['_', '-']).to_owned()
         })
+    }
+
+    /// The profiles that the files put services in, by service. What can't be
+    /// read is left out: the Compose tools will say what's wrong with it.
+    fn profiles(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut profiles: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        let mut files = self.files.clone();
+        // Files may include each other, and call each other different names.
+        let mut seen = BTreeSet::new();
+        while let Some(path) = files.pop() {
+            let is_new = path.canonicalize().is_ok_and(|path| seen.insert(path));
+            let Some(file) = is_new.then(|| ComposeFile::read(&path)).flatten() else {
+                continue;
+            };
+            for (name, service) in file.services.unwrap_or_default() {
+                let names = service.and_then(|service| service.profiles);
+                let names = names.unwrap_or_default();
+                profiles.entry(name).or_default().extend(names);
+            }
+            let folder = path.parent().unwrap_or(&self.folder);
+            let included = file.include.unwrap_or_default();
+            files.extend(included.iter().map(|file| folder.join(file.path())));
+        }
+        profiles
+    }
+}
+
+/// The little that must be known of a Compose file to name its profiles.
+#[derive(Deserialize)]
+struct ComposeFile {
+    services: Option<BTreeMap<String, Option<Service>>>,
+    include: Option<Vec<Include>>,
+}
+
+#[derive(Deserialize)]
+struct Service {
+    profiles: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Include {
+    Path(PathBuf),
+    /// podman-compose only takes one path here.
+    Options {
+        path: PathBuf,
+    },
+}
+
+impl ComposeFile {
+    fn read(path: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(path).ok()?;
+        // As podman-compose does it.
+        let options = serde_saphyr::options! { duplicate_keys: DuplicateKeyPolicy::LastWins };
+        serde_saphyr::from_str_with_options(&text, options).ok()
+    }
+}
+
+impl Include {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Path(path) | Self::Options { path } => path,
+        }
     }
 }
 
@@ -332,6 +397,14 @@ impl Tool {
         endpoint: &Endpoint,
     ) -> Command {
         let mut command = self.base_command(source, project, endpoint);
+        match &action {
+            // It would leave the services outside the active profiles running.
+            ComposeAction::Down { .. } => self.add_all_profiles(&mut command, source),
+            ComposeAction::UpService(service) | ComposeAction::PullService(service) => {
+                self.add_profiles_of(service, &mut command, source);
+            }
+            ComposeAction::Up | ComposeAction::Pull => {}
+        }
         match action {
             ComposeAction::Up => command.args(["up", "--detach"]),
             ComposeAction::UpService(service) => command.args(["up", "--detach"]).arg(service),
@@ -353,12 +426,33 @@ impl Tool {
     ) -> Command {
         let mut command = self.base_command(source, project, endpoint);
         // Services outside the active profiles can be started by name too.
-        // podman-compose has no way to ask for all of them.
-        if self.kind == ToolKind::DockerCompose {
-            command.args(["--profile", "*"]);
-        }
+        self.add_all_profiles(&mut command, source);
         command.args(["config", "--services"]);
         command
+    }
+
+    fn add_all_profiles(&self, command: &mut Command, source: &Source) {
+        match self.kind {
+            ToolKind::DockerCompose => {
+                command.args(["--profile", "*"]);
+            }
+            // It has no way to ask for all of them.
+            ToolKind::PodmanCompose => {
+                let profiles: BTreeSet<_> = source.profiles().into_values().flatten().collect();
+                add_profiles(command, profiles);
+            }
+        }
+    }
+
+    /// Docker Compose activates the profiles of a service that's named by
+    /// itself; podman-compose says there's no such service. Activating others
+    /// too could be wrong: of the services that share a container name, only
+    /// the last one counts.
+    fn add_profiles_of(&self, service: &str, command: &mut Command, source: &Source) {
+        if self.kind == ToolKind::PodmanCompose {
+            let profiles = source.profiles().remove(service);
+            add_profiles(command, profiles.unwrap_or_default());
+        }
     }
 
     /// Everything that comes before what the tool should do.
@@ -395,6 +489,13 @@ impl Tool {
             .env("CONTAINER_HOST", endpoint.to_string())
             .env_remove("CONTAINER_CONNECTION");
         command
+    }
+}
+
+fn add_profiles(command: &mut Command, profiles: BTreeSet<String>) {
+    for profile in profiles {
+        // In one piece, as a name could look like an option.
+        command.arg(format!("--profile={profile}"));
     }
 }
 
@@ -479,7 +580,7 @@ mod tests {
             arguments(&command),
             "compose --ansi never --progress plain --project-directory /srv/shop \
              --file /srv/shop/compose.yaml --file /srv/extra.yaml --env-file /srv/shop/.env \
-             --project-name shop down"
+             --project-name shop --profile * down"
         );
         let environment: HashMap<_, _> = command.as_std().get_envs().collect();
         for name in ["DOCKER_HOST", "CONTAINER_HOST"] {
@@ -523,17 +624,112 @@ mod tests {
         }
     }
 
-    #[test]
-    fn services_are_listed_whatever_their_profile() {
-        let endpoint = Endpoint::Unix("/run/engine.sock".into());
-        let list = |kind| arguments(&tool(kind).services_command(&source(), None, &endpoint));
-        let docker = list(ToolKind::DockerCompose);
-        assert!(
-            docker.ends_with(" --profile * config --services"),
-            "{docker}"
+    /// Services in profiles, written in all the ways that Compose allows.
+    fn source_with_profiles() -> (tempfile::TempDir, Source) {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let write = |name: &str, text: &str| {
+            let file = folder.path().join(name);
+            std::fs::create_dir_all(file.parent().expect("a folder")).expect("create the folder");
+            std::fs::write(&file, text).expect("write");
+            file
+        };
+        let file = write(
+            "compose.yaml",
+            "include: [more/one.yaml, { path: more/two.yaml }, missing.yaml]
+x-tool: &tool
+  image: alpine
+  profiles: [tools]
+services:
+  web: { image: alpine, ports: ['80:80'] }
+  empty:
+  debug:
+    image: alpine
+    profiles:
+      - debug
+      - \"all\"
+  shell:
+    <<: *tool
+    command: sh
+",
         );
-        let podman = list(ToolKind::PodmanCompose);
-        assert!(podman.ends_with(".env config --services"), "{podman}");
+        write(
+            "more/one.yaml",
+            "include: [../compose.yaml]\nservices: { one: { profiles: [first] } }\n",
+        );
+        write("more/two.yaml", "services: { two: { profiles: [all] } }\n");
+        let extra = write(
+            "extra.yaml",
+            "services:
+  debug: { profiles: [extra] }
+  web: { ports: !reset [], environment: !override { A: b } }
+",
+        );
+        let source = Source {
+            files: vec![file, extra],
+            ..Source::open(&folder.path().join("compose.yaml")).expect("open")
+        };
+        (folder, source)
+    }
+
+    #[test]
+    fn profiles_are_found_in_all_the_files() {
+        let (_folder, source) = source_with_profiles();
+        let profiles = source.profiles();
+        let of = |service: &str| {
+            let names = profiles[service].iter().map(String::as_str);
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(of("web"), [""; 0]);
+        assert_eq!(of("empty"), [""; 0]);
+        assert_eq!(of("debug"), ["all", "debug", "extra"]);
+        assert_eq!(of("shell"), ["tools"]);
+        assert_eq!(of("one"), ["first"]);
+        assert_eq!(of("two"), ["all"]);
+        assert_eq!(profiles.len(), 6);
+    }
+
+    #[test]
+    fn services_are_reached_whatever_their_profile() {
+        let (_folder, source) = source_with_profiles();
+        let endpoint = Endpoint::Unix("/run/engine.sock".into());
+        let list = |kind| arguments(&tool(kind).services_command(&source, None, &endpoint));
+        let run = |kind, action| arguments(&tool(kind).command(&source, None, action, &endpoint));
+        let down = || ComposeAction::Down {
+            with_volumes: false,
+        };
+        let up = |service: &str| ComposeAction::UpService(service.to_owned());
+        let pull = |service: &str| ComposeAction::PullService(service.to_owned());
+
+        let docker = ToolKind::DockerCompose;
+        let podman = ToolKind::PodmanCompose;
+        let all = "--profile=all --profile=debug --profile=extra --profile=first --profile=tools";
+        for (command, end) in [
+            (list(docker), "--profile * config --services".to_owned()),
+            (run(docker, down()), "--profile * down".to_owned()),
+            (list(podman), format!("extra.yaml {all} config --services")),
+            (run(podman, down()), format!("extra.yaml {all} down")),
+            (
+                run(podman, up("shell")),
+                "extra.yaml --profile=tools up --detach shell".to_owned(),
+            ),
+            (
+                run(podman, pull("two")),
+                "extra.yaml --profile=all pull two".to_owned(),
+            ),
+        ] {
+            assert!(command.ends_with(&end), "{command}");
+        }
+        // Docker Compose finds out by itself, and the others stay inactive.
+        for command in [
+            run(docker, up("shell")),
+            run(docker, pull("two")),
+            run(podman, up("web")),
+            run(docker, ComposeAction::Up),
+            run(podman, ComposeAction::Up),
+            run(podman, ComposeAction::Pull),
+        ] {
+            assert!(!command.contains("--profile"), "{command}");
+        }
     }
 
     #[test]
