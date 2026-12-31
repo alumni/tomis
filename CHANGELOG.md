@@ -3,7 +3,7 @@
 Each release's notes on GitHub are its section here. Every point stays on one
 line, because GitHub would show the line breaks.
 
-## Unreleased
+## 0.3.0 - 2026-12-31
 
 - A button at the bottom of the sidebar opens the settings.
 - The fonts can be chosen there, both the one of the app and the one of logs, commands, files and the terminal.
