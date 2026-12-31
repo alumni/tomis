@@ -42,7 +42,7 @@
       "description": "cargo-packager, wherever the command to install it is written",
       "customType": "regex",
       "managerFilePatterns": [
-        "/^README\\.md$/",
+        "/^CONTRIBUTING\\.md$/",
         "/^packaging/package\\.sh$/",
         "/^\\.github/workflows/package\\.yml$/"
       ],
