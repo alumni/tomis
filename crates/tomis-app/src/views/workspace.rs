@@ -29,6 +29,7 @@ use super::settings::{self, LATEST_RELEASE};
 use crate::appearance;
 use crate::assets::APP_ICON;
 use crate::settings::{IconSize, Settings, SettingsFile, SidebarSettings};
+use crate::state::{SidebarState, StateFile};
 use crate::stores::{Connection, EngineStore, Notice, Updates};
 
 const VERSION: &str = concat!("Tomis ", env!("CARGO_PKG_VERSION"));
@@ -49,7 +50,8 @@ const SMALL_ICONS_WIDTH: Pixels = px(40.);
 /// What's dragged to resize the sidebar. There's nothing to see.
 #[derive(Clone, Copy)]
 struct SidebarEdge {
-    before: SidebarSettings,
+    settings_before: SidebarSettings,
+    state_before: SidebarState,
 }
 
 impl Render for SidebarEdge {
@@ -102,6 +104,8 @@ pub struct Workspace {
     settings_file: SettingsFile,
     /// Saying it once is enough if they can't be saved.
     has_failed_to_save: bool,
+    sidebar_state: SidebarState,
+    state_file: StateFile,
     containers: Entity<ContainersView>,
     images: Entity<ResourceView<Used<Image>>>,
     volumes: Entity<ResourceView<Used<Volume>>>,
@@ -130,6 +134,7 @@ impl Workspace {
             Settings::default()
         });
         appearance::sync(&settings, window, cx);
+        let state_file = settings_file.state_file();
         let subscriptions = [
             cx.observe_window_appearance(window, |this, window, cx| {
                 appearance::sync(&this.settings, window, cx);
@@ -165,6 +170,8 @@ impl Workspace {
             settings,
             settings_file,
             has_failed_to_save: false,
+            sidebar_state: state_file.load().sidebar,
+            state_file,
             containers: cx.new(|cx| ContainersView::new(store.clone(), window, cx)),
             images: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
             volumes: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
@@ -316,6 +323,18 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Saves what dragging the edge has changed.
+    fn finish_resizing(&mut self, edge: SidebarEdge, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.sidebar != edge.settings_before {
+            self.save_settings(window, cx);
+        }
+        let sidebar = self.sidebar_state;
+        if sidebar != edge.state_before {
+            // At worst it has the earlier width at the next start.
+            let _ = self.state_file.change(|state| state.sidebar = sidebar);
+        }
+    }
+
     fn sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let is_collapsed = self.settings.sidebar.collapsed;
         let (icon, label) = if is_collapsed {
@@ -376,7 +395,7 @@ impl Workspace {
         let is_small = settings.collapsed && settings.icon_size == IconSize::Small;
         let (least, most) = SIDEBAR_WIDTHS;
         // The file can say anything.
-        let width = px(settings.width.into()).clamp(least, most);
+        let width = px(self.sidebar_state.width.into()).clamp(least, most);
         let icon_size = if is_small { px(16.) } else { px(20.) };
         // More would squeeze an icon when it's alone.
         let padding = match (settings.collapsed, is_small) {
@@ -425,7 +444,10 @@ impl Workspace {
                 },
             )))
             .footer(footer);
-        let edge = SidebarEdge { before: settings };
+        let edge = SidebarEdge {
+            settings_before: settings,
+            state_before: self.sidebar_state,
+        };
         let workspace = cx.weak_entity();
         div()
             .flex()
@@ -450,8 +472,10 @@ impl Workspace {
                         let edge = cx.new(|_| *edge);
                         let workspace = workspace.clone();
                         // It's let go of when the drag ends, wherever that is.
-                        cx.observe_release_in(&edge, window, move |_, window, cx| {
-                            let _ = workspace.update(cx, |this, cx| this.save_settings(window, cx));
+                        cx.observe_release_in(&edge, window, move |edge, window, cx| {
+                            let edge = *edge;
+                            let _ = workspace
+                                .update(cx, |this, cx| this.finish_resizing(edge, window, cx));
                         })
                         .detach();
                         edge
@@ -462,24 +486,26 @@ impl Workspace {
                     let width = drag.event.position.x - drag.bounds.left();
                     // The button brings back what there was before, not what
                     // the drag only passed on its way.
-                    let before = drag.drag(cx).before;
-                    this.settings.sidebar = if width < NAMES_FROM {
-                        SidebarSettings {
+                    let before = *drag.drag(cx);
+                    if width < NAMES_FROM {
+                        this.settings.sidebar = SidebarSettings {
                             collapsed: true,
                             icon_size: if width < NORMAL_ICONS_FROM {
                                 IconSize::Small
                             } else {
                                 IconSize::Normal
                             },
-                            ..before
-                        }
+                        };
+                        this.sidebar_state = before.state_before;
                     } else {
-                        SidebarSettings {
+                        this.settings.sidebar = SidebarSettings {
                             collapsed: false,
+                            ..before.settings_before
+                        };
+                        this.sidebar_state = SidebarState {
                             width: f32::from(width.round().clamp(least, most)) as u16,
-                            ..before
-                        }
-                    };
+                        };
+                    }
                     cx.notify();
                 }),
             )

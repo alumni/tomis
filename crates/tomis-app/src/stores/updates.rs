@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::io;
 use std::time::Duration;
 
 use gpui_kit::{Context, SharedString, Task};
@@ -7,7 +8,7 @@ use semver::Version;
 use serde::Deserialize;
 
 use crate::runtime;
-use crate::state::{State, StateFile};
+use crate::state::{StateFile, UpdateCheck};
 
 /// Leaves out drafts and versions such as 0.3.0-beta.1.
 const LATEST_RELEASE: &str = "https://api.github.com/repos/alumni/tomis/releases/latest";
@@ -21,7 +22,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// Knows whether there's a newer version of the app.
 pub struct Updates {
     file: StateFile,
-    state: State,
+    record: UpdateCheck,
     address: &'static str,
     /// Why the last check didn't work, if it was in this run.
     problem: Option<SharedString>,
@@ -41,7 +42,7 @@ impl Updates {
             }
         });
         Self {
-            state: file.load(),
+            record: file.load().update_check,
             file,
             address,
             problem: None,
@@ -52,13 +53,13 @@ impl Updates {
 
     /// The latest version, if it's newer than this one.
     pub fn available(&self) -> Option<&Version> {
-        let latest = self.state.update_check.latest_version.as_ref();
+        let latest = self.record.latest_version.as_ref();
         latest.filter(|latest| **latest > current())
     }
 
     /// Whether the last check worked and found nothing newer.
     pub fn is_up_to_date(&self) -> bool {
-        self.state.update_check.latest_version.is_some() && self.available().is_none()
+        self.record.latest_version.is_some() && self.available().is_none()
     }
 
     pub fn is_checking(&self) -> bool {
@@ -66,7 +67,7 @@ impl Updates {
     }
 
     pub fn checked_at(&self) -> Option<Timestamp> {
-        self.state.update_check.checked_at
+        self.record.checked_at
     }
 
     pub fn problem(&self) -> Option<&SharedString> {
@@ -84,19 +85,25 @@ impl Updates {
         self.start(true, cx);
     }
 
+    fn save(&self) -> io::Result<()> {
+        self.file
+            .change(|state| state.update_check = self.record.clone())
+    }
+
     fn start(&mut self, is_asked_for: bool, cx: &mut Context<Self>) {
         if self.is_checking() {
             return;
         }
         // Written down first, so that quitting halfway doesn't lead to another
         // check at the next start.
-        let check = &mut self.state.update_check;
-        check.checked_at = Some(Timestamp::now());
+        self.record.checked_at = Some(Timestamp::now());
         // An update that was found is still there, whatever happens now.
-        check.latest_version.take_if(|latest| *latest <= current());
+        self.record
+            .latest_version
+            .take_if(|latest| *latest <= current());
         self.problem = None;
         // Without a record every start would check again.
-        if self.file.save(&self.state).is_err() && !is_asked_for {
+        if self.save().is_err() && !is_asked_for {
             return;
         }
         let latest = runtime::spawn(cx, latest_version(self.address));
@@ -105,9 +112,9 @@ impl Updates {
             let _ = this.update(cx, |this, cx| {
                 match latest {
                     Ok(latest) => {
-                        this.state.update_check.latest_version = Some(latest);
+                        this.record.latest_version = Some(latest);
                         // At worst the version is unknown at the next start.
-                        let _ = this.file.save(&this.state);
+                        let _ = this.save();
                     }
                     Err(problem) => {
                         this.problem = Some(problem.into());
@@ -177,7 +184,6 @@ mod tests {
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
     use super::*;
-    use crate::state::UpdateCheck;
 
     /// Gives everyone the same answer, and counts them.
     fn serve(status: &'static str, body: &'static str) -> (&'static str, Arc<AtomicUsize>) {
@@ -205,13 +211,13 @@ mod tests {
     }
 
     fn remember(folder: &Path, checked_at: Timestamp, latest_version: Version) {
-        let state = State {
-            update_check: UpdateCheck {
-                checked_at: Some(checked_at),
-                latest_version: Some(latest_version),
-            },
+        let check = UpdateCheck {
+            checked_at: Some(checked_at),
+            latest_version: Some(latest_version),
         };
-        file(folder).save(&state).expect("save");
+        file(folder)
+            .change(|state| state.update_check = check)
+            .expect("save");
     }
 
     fn start(folder: &Path, address: &'static str, cx: &mut TestAppContext) -> Entity<Updates> {
@@ -259,6 +265,26 @@ mod tests {
         assert_eq!(saved.latest_version, Some(newer));
         assert!(saved.checked_at.is_some());
         assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_check_keeps_the_rest_of_the_state(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temp dir");
+        remember(folder.path(), Timestamp::now(), Version::new(0, 0, 1));
+        let (address, _) = serve("200 OK", r#"{"tag_name": "v999.0.0"}"#);
+        let updates = start(folder.path(), address, cx);
+        // Something else changes after the start.
+        file(folder.path())
+            .change(|state| state.sidebar.width = 300)
+            .expect("save");
+        updates.update(cx, |updates, cx| updates.check(cx));
+        finish(&updates, cx);
+        let saved = file(folder.path()).load();
+        assert_eq!(saved.sidebar.width, 300);
+        assert_eq!(
+            saved.update_check.latest_version,
+            Some(Version::new(999, 0, 0))
+        );
     }
 
     #[gpui_kit::test]

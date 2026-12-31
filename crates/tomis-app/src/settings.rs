@@ -51,8 +51,6 @@ pub struct SidebarSettings {
     pub collapsed: bool,
     /// How big they are then. Next to names they're always normal.
     pub icon_size: IconSize,
-    /// How wide it is when it's expanded, in pixels.
-    pub width: u16,
 }
 
 impl Default for SidebarSettings {
@@ -60,7 +58,6 @@ impl Default for SidebarSettings {
         Self {
             collapsed: false,
             icon_size: IconSize::Normal,
-            width: 200,
         }
     }
 }
@@ -213,7 +210,6 @@ mod tests {
             sidebar: SidebarSettings {
                 collapsed: true,
                 icon_size: IconSize::Small,
-                width: 240,
             },
             theme_mode: ThemeModeChoice::Dark,
         }
@@ -246,8 +242,7 @@ mod tests {
   },
   "sidebar": {
     "collapsed": true,
-    "icon_size": "small",
-    "width": 240
+    "icon_size": "small"
   },
   "theme_mode": "dark"
 }
@@ -259,10 +254,9 @@ mod tests {
 
     #[test]
     fn what_is_missing_is_as_usual() {
-        let (_folder, _, file) = file(r#"{ "sidebar": { "width": 300 } }"#);
+        let (_folder, _, file) = file(r#"{ "sidebar": { "collapsed": true } }"#);
         let settings = file.load().expect("load");
-        assert_eq!(settings.sidebar.width, 300);
-        assert!(!settings.sidebar.collapsed);
+        assert!(settings.sidebar.collapsed);
         assert_eq!(settings.sidebar.icon_size, IconSize::Normal);
     }
 
@@ -272,14 +266,14 @@ mod tests {
 {
     "later": 1, /* not yet */
     "sidebar": {
-        // Wide
-        "width": 300, // pixels
+        // Tiny
+        "icon_size": "normal", // for now
         "other": [1, 2,], // last
     },
 }
 "#;
         let (_folder, path, file) = file(text);
-        assert_eq!(file.load().expect("load").sidebar.width, 300);
+        assert_eq!(file.load(), Ok(Settings::default()));
         file.save(&changed()).expect("save");
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
@@ -287,11 +281,10 @@ mod tests {
 {
     "later": 1, /* not yet */
     "sidebar": {
-        // Wide
-        "width": 240, // pixels
+        // Tiny
+        "icon_size": "small", // for now
         "other": [1, 2,], // last
         "collapsed": true,
-        "icon_size": "small",
     },
     "fonts": {
         "application": "Lato",
@@ -307,7 +300,7 @@ mod tests {
     #[test]
     fn a_broken_file_is_left_alone() {
         for text in [
-            r#"{ "sidebar": { "width": 300 }"#,
+            r#"{ "sidebar": { "collapsed": true }"#,
             "{ sidebar: {} }",
             "{ 'sidebar': {} }",
         ] {
@@ -337,7 +330,7 @@ mod tests {
     fn a_wrong_value_is_reported_and_then_replaced() {
         for text in [
             r#"{ "sidebar": 5 }"#,
-            r#"{ "sidebar": { "width": "wide" } }"#,
+            r#"{ "sidebar": { "icon_size": "tiny" } }"#,
         ] {
             let (_folder, _, file) = file(text);
             assert!(file.load().is_err());

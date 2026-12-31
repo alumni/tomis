@@ -1,5 +1,5 @@
 //! What the app keeps for itself between runs. Unlike the settings, nobody has
-//! to know about it, and nothing is lost without it.
+//! to know about it, and nothing important is lost without it.
 
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -14,7 +14,21 @@ use crate::settings::write;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    pub sidebar: SidebarState,
     pub update_check: UpdateCheck,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarState {
+    /// How wide it is when it's expanded, in pixels.
+    pub width: u16,
+}
+
+impl Default for SidebarState {
+    fn default() -> Self {
+        Self { width: 200 }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -44,9 +58,13 @@ impl StateFile {
             .unwrap_or_default()
     }
 
-    pub fn save(&self, state: &State) -> io::Result<()> {
+    /// Reads the file again first, because each part of the app only knows its
+    /// own part of the state.
+    pub fn change(&self, change: impl FnOnce(&mut State)) -> io::Result<()> {
         let path = self.path.as_ref().ok_or(ErrorKind::NotFound)?;
-        let text = serde_json::to_string_pretty(state)?;
+        let mut state = self.load();
+        change(&mut state);
+        let text = serde_json::to_string_pretty(&state)?;
         write(path, &format!("{text}\n"))
     }
 }
@@ -62,16 +80,24 @@ mod tests {
         let file = StateFile::new(Some(path.clone()));
         assert_eq!(file.load(), State::default());
         let state = State {
+            sidebar: SidebarState { width: 240 },
             update_check: UpdateCheck {
                 checked_at: Some("2026-12-31T12:00:00Z".parse().expect("a time")),
                 latest_version: Some(Version::new(0, 3, 0)),
             },
         };
-        file.save(&state).expect("save");
+        // One part at a time, as the app does.
+        file.change(|saved| saved.sidebar = state.sidebar)
+            .expect("save");
+        file.change(|saved| saved.update_check = state.update_check.clone())
+            .expect("save");
         assert_eq!(file.load(), state);
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             r#"{
+  "sidebar": {
+    "width": 240
+  },
   "update_check": {
     "checked_at": "2026-12-31T12:00:00Z",
     "latest_version": "0.3.0"
@@ -87,7 +113,24 @@ mod tests {
             fs::write(&path, text).expect("write");
             assert_eq!(file.load(), State::default(), "{text}");
         }
-        file.save(&state).expect("save");
+        file.change(|saved| *saved = state.clone()).expect("save");
         assert_eq!(file.load(), state);
+    }
+
+    #[test]
+    fn what_is_missing_is_as_usual() {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let path = folder.path().join("state.json");
+        fs::write(
+            &path,
+            r#"{ "update_check": { "latest_version": "0.3.0" } }"#,
+        )
+        .expect("write");
+        let state = StateFile::new(Some(path)).load();
+        assert_eq!(state.sidebar, SidebarState::default());
+        assert_eq!(
+            state.update_check.latest_version,
+            Some(Version::new(0, 3, 0))
+        );
     }
 }

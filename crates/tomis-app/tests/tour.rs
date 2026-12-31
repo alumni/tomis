@@ -860,6 +860,9 @@ fn settings() {
     let mut tour = start();
     let usual = sidebar_width(&mut tour);
     assert!(!path.exists(), "nothing has changed yet");
+    drag_sidebar(&mut tour, &[30.]);
+    assert!(sidebar_width(&mut tour) > usual);
+    assert!(!path.exists(), "the width isn't a setting");
     tour.click("toggle-sidebar");
     tour.pause();
     let normal = sidebar_width(&mut tour);
