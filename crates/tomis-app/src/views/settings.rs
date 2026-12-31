@@ -5,25 +5,32 @@ use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::sidebar::{SidebarItem as _, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IndexPath, Selectable as _, Sizable as _, StyledExt as _,
-    WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _,
+    StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Div, Entity, Render, SharedString, Task, TestSupportExt as _, WeakEntity, Window,
-    div, img, px,
+    App, Context, Div, Entity, Render, SharedString, Subscription, Task, TestSupportExt as _,
+    WeakEntity, Window, div, img, px,
 };
+use jiff::Timestamp;
 
 use super::Workspace;
 use super::choice::Choice;
 use crate::assets::LARGE_APP_ICON;
 use crate::fonts::Fonts;
+use crate::format;
 use crate::settings::{FontSettings, ThemeModeChoice};
+use crate::stores::Updates;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const DESCRIPTION: &str = "Manage Docker and Podman containers";
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const ISSUES: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues");
+pub const LATEST_RELEASE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest");
 const AUTHOR: &str = "Lucian Mocanu";
 const AUTHOR_PAGE: &str = "https://github.com/alumni";
 
@@ -75,9 +82,11 @@ type FontPicker = Entity<SelectState<SearchableVec<FontChoice>>>;
 struct SettingsView {
     section: Section,
     workspace: WeakEntity<Workspace>,
+    updates: Entity<Updates>,
     application_font: FontPicker,
     monospace_font: FontPicker,
     _finding_fonts: Task<()>,
+    _updates_changed: Subscription,
 }
 
 impl SettingsView {
@@ -93,9 +102,12 @@ impl SettingsView {
             })
             .ok();
         });
+        let updates = workspace.read(cx).updates().clone();
         Self {
             section: Section::Appearance,
             workspace: workspace.downgrade(),
+            _updates_changed: cx.observe(&updates, |_, _, cx| cx.notify()),
+            updates,
             application_font: font_picker(
                 fonts.application,
                 |fonts, family| fonts.application = family,
@@ -223,7 +235,7 @@ fn page() -> Div {
     v_flex().gap_3()
 }
 
-fn about(cx: &App) -> Div {
+fn about(updates: &Entity<Updates>, cx: &App) -> Div {
     let version = div()
         .id("about-version")
         .test_support()
@@ -232,32 +244,125 @@ fn about(cx: &App) -> Div {
         .pb_0p5()
         .text_color(cx.theme().muted_foreground)
         .child(VERSION);
-    let repository = REPOSITORY.trim_start_matches("https://");
     let app = h_flex()
         .gap_3()
         // The icon has a margin of its own.
         .ml(px(-4.))
         .child(img(LARGE_APP_ICON).flex_none().size_16())
         .child(
-            h_flex()
-                .items_end()
-                .gap_2()
-                .child(div().text_lg().font_semibold().child(crate::APP_NAME))
-                .child(version),
+            v_flex()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .items_end()
+                        .gap_2()
+                        .child(div().text_lg().font_semibold().child(crate::APP_NAME))
+                        .child(version),
+                )
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(DESCRIPTION),
+                ),
         );
+    let links = h_flex()
+        .gap_5()
+        .child(outside_link("open-repository", "Source code", REPOSITORY))
+        .child(outside_link("open-issues", "Report an issue", ISSUES));
+    let author = h_flex()
+        .gap_1()
+        .text_color(cx.theme().muted_foreground)
+        .child("Made by")
+        .child(link("open-author", AUTHOR, AUTHOR_PAGE));
     page()
+        .gap_4()
         .child(app)
-        .child(row(
-            "Source code",
-            link("open-repository", repository, REPOSITORY),
-            cx,
-        ))
-        .child(row(
-            "Feedback",
-            link("open-issues", "Issues on GitHub", ISSUES),
-            cx,
-        ))
-        .child(row("Author", link("open-author", AUTHOR, AUTHOR_PAGE), cx))
+        .child(update_card(updates, cx))
+        .child(v_flex().gap_1().child(links).child(author))
+}
+
+/// Always as high, whatever there is to say.
+fn update_card(updates: &Entity<Updates>, cx: &App) -> Div {
+    let state = updates.read(cx);
+    let theme = cx.theme();
+    let is_checking = state.is_checking();
+    let last = state
+        .checked_at()
+        .map(|time| format::ago(time.as_second(), Timestamp::now().as_second()).to_lowercase());
+    let (icon, title) = if is_checking {
+        let spinner = Spinner::new().color(theme.muted_foreground);
+        (spinner.into_any_element(), "Checking for updates…")
+    } else if state.available().is_some() {
+        let icon = Icon::new(IconName::CircleArrowUp).text_color(theme.success);
+        (icon.into_any_element(), "is available")
+    } else if state.is_up_to_date() {
+        let icon = Icon::new(IconName::CircleCheck).text_color(theme.success);
+        (icon.into_any_element(), "Tomis is up to date")
+    } else if last.is_some() {
+        let icon = Icon::new(IconName::TriangleAlert).text_color(theme.warning);
+        (icon.into_any_element(), "Couldn't check for updates")
+    } else {
+        let icon = Icon::new(IconName::Info).text_color(theme.muted_foreground);
+        (icon.into_any_element(), "Not checked for updates yet")
+    };
+    let version = state.available().filter(|_| !is_checking).map(|version| {
+        let label = format!("Tomis {version}");
+        link("open-latest-release", label, LATEST_RELEASE)
+    });
+    let detail: SharedString = match (state.problem(), last) {
+        _ if is_checking => "Asking GitHub".into(),
+        (Some(problem), _) if state.available().is_some() => {
+            format!("Couldn't check again: {problem}").into()
+        }
+        (Some(problem), _) => problem.clone(),
+        (None, Some(last)) => format!("Last checked {last}").into(),
+        (None, None) => "Tomis usually does it once a day".into(),
+    };
+    let text = v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(
+            h_flex().h_6().gap_1().children(version).child(
+                div()
+                    .id("update-status")
+                    .test_support()
+                    .aria_label(title)
+                    .child(title),
+            ),
+        )
+        .child(
+            div()
+                .id("update-detail")
+                .test_support()
+                .aria_label(detail.clone())
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .truncate()
+                .child(detail.clone())
+                // A problem can be too long for the line.
+                .when(state.problem().is_some(), |this| {
+                    this.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+                }),
+        );
+    let updates = updates.clone();
+    h_flex()
+        .gap_3()
+        .px_3()
+        .py_2()
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius)
+        .child(div().flex_none().child(icon))
+        .child(text)
+        .child(
+            Button::new("check-for-updates")
+                .flex_none()
+                .outline()
+                .small()
+                .label("Check for updates")
+                .disabled(is_checking)
+                .on_click(move |_, _, cx| updates.update(cx, |updates, cx| updates.check(cx))),
+        )
 }
 
 fn row(label: &'static str, value: impl IntoElement, cx: &App) -> Div {
@@ -295,6 +400,14 @@ fn link(id: &'static str, label: impl Into<SharedString>, page: &'static str) ->
         .on_click(move |_, _, cx| cx.open_url(page))
 }
 
+/// The same, with an icon that says so.
+fn outside_link(id: &'static str, label: &'static str, page: &'static str) -> Div {
+    h_flex()
+        .gap_1()
+        .child(link(id, label, page))
+        .child(Icon::new(IconName::ExternalLink).xsmall())
+}
+
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = Section::ALL.map(|(section, label, icon)| {
@@ -312,7 +425,7 @@ impl Render for SettingsView {
             .into_any_element();
         let content = match self.section {
             Section::Appearance => self.appearance(cx),
-            Section::About => about(cx),
+            Section::About => about(&self.updates, cx),
         };
         h_flex()
             .items_stretch()

@@ -6,6 +6,7 @@ mod fonts;
 mod format;
 mod runtime;
 mod settings;
+mod state;
 mod stores;
 mod views;
 
@@ -77,7 +78,8 @@ pub fn open_window(
     };
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
         let store = cx.new(|cx| stores::EngineStore::new(environment, cx));
-        cx.new(|cx| views::Workspace::new(store, settings, window, cx))
+        let updates = cx.new(|cx| stores::Updates::new(settings.state_file(), cx));
+        cx.new(|cx| views::Workspace::new(store, updates, settings, window, cx))
     });
     cx.spawn(async move |_| Ok(opening.await?.0))
 }

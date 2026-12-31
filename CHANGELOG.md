@@ -10,6 +10,8 @@ line, because GitHub would show the line breaks.
 - The theme mode is chosen there too, instead of in the title bar. It was called the theme before, also in the settings file, so it has to be chosen again.
 - The settings also show the version, the author, and links to the source code and the issues on GitHub.
 - A project shows all the services in its Compose file, also those without a container, and each of them can be pulled or brought up by itself.
+- Tomis checks for updates once a day. If there's a newer version, an icon next to the version in the status bar opens its page on GitHub.
+- The settings show the latest version as well, and a button there checks for updates at any time.
 - What a command prints for a project or a Podman machine can be closed. It comes back if the command fails.
 
 ## 0.2.0 - 2026-12-31

@@ -25,11 +25,11 @@ use super::machines::MachinesView;
 use super::pods::PodsView;
 use super::projects::ProjectsView;
 use super::resources::{ResourceView, Used};
-use super::settings;
+use super::settings::{self, LATEST_RELEASE};
 use crate::appearance;
 use crate::assets::APP_ICON;
 use crate::settings::{IconSize, Settings, SettingsFile, SidebarSettings};
-use crate::stores::{Connection, EngineStore, Notice};
+use crate::stores::{Connection, EngineStore, Notice, Updates};
 
 const VERSION: &str = concat!("Tomis ", env!("CARGO_PKG_VERSION"));
 
@@ -96,6 +96,7 @@ impl Section {
 
 pub struct Workspace {
     store: Entity<EngineStore>,
+    updates: Entity<Updates>,
     section: Section,
     settings: Settings,
     settings_file: SettingsFile,
@@ -108,12 +109,13 @@ pub struct Workspace {
     projects: Entity<ProjectsView>,
     pods: Entity<PodsView>,
     machines: Entity<MachinesView>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Workspace {
     pub fn new(
         store: Entity<EngineStore>,
+        updates: Entity<Updates>,
         settings_file: SettingsFile,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -138,6 +140,7 @@ impl Workspace {
                 }
                 cx.notify();
             }),
+            cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.subscribe_in(&store, window, |this, _, notice, window, cx| {
                 let notification = match notice {
                     Notice::Show(_) => {
@@ -170,12 +173,17 @@ impl Workspace {
             pods: cx.new(|cx| PodsView::new(store.clone(), window, cx)),
             machines: cx.new(|cx| MachinesView::new(store.clone(), window, cx)),
             store,
+            updates,
             _subscriptions: subscriptions,
         }
     }
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    pub fn updates(&self) -> &Entity<Updates> {
+        &self.updates
     }
 
     /// Makes a change that shows at once, and saves it.
@@ -325,23 +333,37 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
     }
 
+    /// Only there if there's a newer version.
+    fn update_button(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let version = self.updates.read(cx).available()?;
+        let label = format!("Tomis {version} is available");
+        Some(
+            Button::new("open-update")
+                .small()
+                .ghost()
+                .icon(Icon::new(IconName::CircleArrowUp).text_color(cx.theme().success))
+                .tooltip(label.clone())
+                .accessibility_label(label)
+                .on_click(|_, _, cx| cx.open_url(LATEST_RELEASE)),
+        )
+    }
+
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let version = div()
+            .id("version")
+            .test_support()
+            .aria_label(VERSION)
+            .px_2()
+            // The same as the engine's name, so they're on one line.
+            .text_sm()
+            .line_height(relative(1.5))
+            .text_color(cx.theme().muted_foreground)
+            .child(VERSION);
         StatusBar::new()
             .flex_none()
             .left(self.sidebar_toggle(cx))
             .left(self.engine_switcher(cx))
-            .right(
-                div()
-                    .id("version")
-                    .test_support()
-                    .aria_label(VERSION)
-                    .px_2()
-                    // The same as the engine's name, so they're on one line.
-                    .text_sm()
-                    .line_height(relative(1.5))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(VERSION),
-            )
+            .right(h_flex().children(self.update_button(cx)).child(version))
     }
 
     fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

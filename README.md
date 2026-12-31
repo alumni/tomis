@@ -87,6 +87,10 @@ There's no file until something has changed. These are the usual settings:
 }
 ```
 
+Tomis asks GitHub for its latest version at most once every 24 hours, unless you
+check for updates yourself in the settings. It keeps the time and the answer in
+`state.json`, in the same folder.
+
 ## Building
 
 Tomis needs the Rust version in `rust-toolchain.toml`, which `rustup` installs

@@ -30,10 +30,24 @@ impl Tour {
     /// Starts with the usual settings, whatever the user's own are.
     fn start(environment: Environment) -> Self {
         let folder = tempfile::tempdir().expect("create a folder");
-        let settings = SettingsFile::at(folder.path().join("settings.json"));
+        let path = folder.path().join("settings.json");
+        Self::remember_update(&path, env!("CARGO_PKG_VERSION"));
+        let settings = SettingsFile::at(path);
         let mut tour = Self::start_with(environment, settings);
         tour.settings_folder = Some(folder);
         tour
+    }
+
+    /// Starts the app as if it had just looked for updates and found this one,
+    /// so that it doesn't ask GitHub.
+    fn remember_update(settings: &Path, version: &str) {
+        let folder = settings.parent().expect("a folder");
+        std::fs::create_dir_all(folder).expect("create the folder");
+        let now = jiff::Timestamp::now();
+        let state = format!(
+            r#"{{"update_check": {{"checked_at": "{now}", "latest_version": "{version}"}}}}"#
+        );
+        std::fs::write(folder.join("state.json"), state).expect("write the state");
     }
 
     fn start_with(environment: Environment, settings: SettingsFile) -> Self {
@@ -833,8 +847,8 @@ fn pick_font(tour: &mut Tour, list: &'static str, name: &str) {
 /// Starts the app again to see whether everything is as it was left.
 fn settings() {
     let folder = tempfile::tempdir().expect("create a folder");
-    // Its folder doesn't exist at first either.
-    let path = folder.path().join("tomis").join("settings.json");
+    let path = folder.path().join("settings.json");
+    Tour::remember_update(&path, env!("CARGO_PKG_VERSION"));
     let start = || {
         let mut tour = Tour::start_with(Environment::current(), SettingsFile::at(&path));
         tour.wait_for_label("Containers");
@@ -902,6 +916,7 @@ fn settings() {
     // Only one section shows at a time.
     tour.click_label("About");
     tour.wait_for_label(concat!("Version ", env!("CARGO_PKG_VERSION")));
+    tour.wait_for_label("Tomis is up to date");
     tour.pause();
     tour.save("settings-about");
     tour.update(|window, _| assert!(window.try_find("application-font").is_none()));
@@ -909,8 +924,18 @@ fn settings() {
     drop(tour);
 
     // The system is light here.
+    Tour::remember_update(&path, "999.0.0");
     let mut tour = start();
     assert!(tour.update(|_, cx| cx.theme().mode.is_dark()));
+    tour.wait_for_label("Tomis 999.0.0 is available");
+    tour.click_label("Settings");
+    tour.click_label("About");
+    tour.wait_for("the new version", |window, _| {
+        window.try_find("open-latest-release").is_some()
+    });
+    tour.pause();
+    tour.save("settings-update");
+    tour.close_dialog("close");
     assert_eq!(
         tour.update(|_, cx| cx.theme().font_family.to_string()),
         font

@@ -9,6 +9,8 @@ use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::state::StateFile;
+
 /// JSON with comments and trailing commas, and nothing else that editors would
 /// complain about.
 const FORMAT: ParseOptions = ParseOptions {
@@ -105,6 +107,12 @@ impl SettingsFile {
         }
     }
 
+    /// What the app keeps for itself is next to the settings.
+    pub(crate) fn state_file(&self) -> StateFile {
+        let path = self.path.as_ref();
+        StateFile::new(path.map(|path| path.with_file_name("state.json")))
+    }
+
     /// The usual settings if there's no file.
     pub(crate) fn load(&self) -> Result<Settings, String> {
         let Some(path) = &self.path else {
@@ -151,7 +159,7 @@ fn read(path: &Path) -> io::Result<String> {
 }
 
 /// Never leaves half a file behind.
-fn write(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write(path: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
