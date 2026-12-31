@@ -4,11 +4,13 @@ use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
-use gpui_kit::component::sidebar::{COLLAPSED_WIDTH, Sidebar, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::sidebar::{
+    COLLAPSED_WIDTH, Sidebar, SidebarItem as _, SidebarMenu, SidebarMenuItem,
+};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, InteractiveElementExt as _, Side, Sizable as _, StyledExt as _,
-    TitleBar, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Collapsible as _, Icon, InteractiveElementExt as _, Sizable as _,
+    StyledExt as _, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -23,10 +25,11 @@ use super::machines::MachinesView;
 use super::pods::PodsView;
 use super::projects::ProjectsView;
 use super::resources::{ResourceView, Used};
+use super::settings;
+use crate::appearance;
 use crate::assets::APP_ICON;
-use crate::settings::{IconSize, Settings, SettingsFile, SidebarSettings, ThemeChoice};
+use crate::settings::{IconSize, Settings, SettingsFile, SidebarSettings};
 use crate::stores::{Connection, EngineStore, Notice};
-use crate::theme;
 
 const VERSION: &str = concat!("Tomis ", env!("CARGO_PKG_VERSION"));
 
@@ -91,12 +94,6 @@ impl Section {
     }
 }
 
-const THEMES: [(ThemeChoice, &str, IconName); 3] = [
-    (ThemeChoice::Light, "Light", IconName::Sun),
-    (ThemeChoice::Dark, "Dark", IconName::Moon),
-    (ThemeChoice::System, "System", IconName::Monitor),
-];
-
 pub struct Workspace {
     store: Entity<EngineStore>,
     section: Section,
@@ -130,10 +127,10 @@ impl Workspace {
             });
             Settings::default()
         });
-        theme::sync(settings.theme, window, cx);
+        appearance::sync(&settings, window, cx);
         let subscriptions = [
             cx.observe_window_appearance(window, |this, window, cx| {
-                theme::sync(this.settings.theme, window, cx);
+                appearance::sync(&this.settings, window, cx);
             }),
             cx.observe(&store, |this, store, cx| {
                 if !this.section.is_offered(store.read(cx)) {
@@ -175,6 +172,23 @@ impl Workspace {
             store,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Makes a change that shows at once, and saves it.
+    pub fn change_settings(
+        &mut self,
+        change: impl FnOnce(&mut Settings),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        change(&mut self.settings);
+        appearance::sync(&self.settings, window, cx);
+        self.save_settings(window, cx);
+        cx.notify();
     }
 
     fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -269,42 +283,7 @@ impl Workspace {
         )
     }
 
-    fn theme_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.settings.theme;
-        let (_, label, icon) = THEMES
-            .into_iter()
-            .find(|(theme, ..)| *theme == current)
-            .expect("every theme is listed");
-        let workspace = cx.weak_entity();
-        Button::new("switch-theme")
-            .small()
-            .ghost()
-            .icon(icon)
-            .tooltip("Theme")
-            .accessibility_label(format!("Theme: {label}"))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let items = THEMES.map(|(theme, label, icon)| {
-                    let workspace = workspace.clone();
-                    PopupMenuItem::new(label)
-                        .icon(icon)
-                        .checked(theme == current)
-                        .on_click(move |_, window, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.settings.theme = theme;
-                                theme::sync(theme, window, cx);
-                                this.save_settings(window, cx);
-                                cx.notify();
-                            });
-                        })
-                });
-                // On the left it would take the icon's place.
-                items
-                    .into_iter()
-                    .fold(menu.check_side(Side::Right), |menu, item| menu.item(item))
-            })
-    }
-
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn title_bar(&self) -> impl IntoElement {
         // Inside the bar it would be centred next to the window's buttons.
         let title = h_flex()
             .absolute()
@@ -315,15 +294,10 @@ impl Workspace {
             .font_medium()
             .child(img(APP_ICON).flex_none().size_4())
             .child(crate::APP_NAME);
-        let end = h_flex()
-            .flex_1()
-            .justify_end()
-            .pr_2()
-            .child(self.theme_switcher(cx));
         div()
             .flex_none()
             .relative()
-            .child(TitleBar::new().child(end))
+            .child(TitleBar::new())
             .child(title)
     }
 
@@ -370,7 +344,7 @@ impl Workspace {
             )
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx);
         let sections = Section::ALL.into_iter();
         let sections: Vec<_> = sections
@@ -389,6 +363,28 @@ impl Workspace {
             (true, true) => px(3.),
         };
         // The names become tooltips when only the icons are left.
+        let item = |label: &'static str, icon: IconName| {
+            SidebarMenuItem::new(label)
+                .icon(Icon::new(icon).size(icon_size))
+                .text_xs()
+                .px(padding)
+                .py(if is_small { px(4.) } else { px(6.) })
+        };
+        let workspace = cx.entity();
+        let footer = SidebarMenu::new()
+            .child(
+                item("Settings", IconName::Settings)
+                    .on_click(move |_, window, cx| settings::open(&workspace, window, cx)),
+            )
+            .collapsed(settings.collapsed)
+            .render("sidebar-footer-menu", window, cx)
+            .into_any_element();
+        let footer = div()
+            .w_full()
+            .pt(if settings.collapsed { px(8.) } else { px(12.) })
+            .border_t_1()
+            .border_color(cx.theme().sidebar_border)
+            .child(footer);
         // It moves gradually to a new width unless its ID is new as well. That
         // suits the button, but would trail behind the mouse.
         let id = ("sidebar", f32::from(width) as usize);
@@ -398,18 +394,15 @@ impl Workspace {
             .when(is_small, |this| this.max_w(SMALL_ICONS_WIDTH))
             .child(SidebarMenu::new().children(sections.into_iter().map(
                 |(section, label, icon)| {
-                    SidebarMenuItem::new(label)
-                        .icon(Icon::new(icon).size(icon_size))
-                        .text_xs()
-                        .px(padding)
-                        .py(if is_small { px(4.) } else { px(6.) })
+                    item(label, icon)
                         .active(self.section == section)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.section = section;
                             cx.notify();
                         }))
                 },
-            )));
+            )))
+            .footer(footer);
         let edge = SidebarEdge { before: settings };
         let workspace = cx.weak_entity();
         div()
@@ -540,7 +533,7 @@ fn unavailable(advice: &[Advice], cx: &Context<Workspace>) -> AnyElement {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx);
         let connection = store.connection();
         let trouble: Option<SharedString> = match connection {
@@ -564,7 +557,7 @@ impl Render for Workspace {
             .flex_1()
             .min_h_0()
             .items_stretch()
-            .child(self.sidebar(cx))
+            .child(self.sidebar(window, cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -584,7 +577,7 @@ impl Render for Workspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.title_bar(cx))
+            .child(self.title_bar())
             .child(body)
             .child(self.status_bar(cx))
     }

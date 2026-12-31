@@ -6,6 +6,7 @@ resolver = "3"
 version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/alumni/tomis"
 publish = false
 
 [workspace.dependencies]

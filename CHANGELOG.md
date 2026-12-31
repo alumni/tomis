@@ -3,6 +3,13 @@
 Each release's notes on GitHub are its section here. Every point stays on one
 line, because GitHub would show the line breaks.
 
+## Unreleased
+
+- A button at the bottom of the sidebar opens the settings.
+- The fonts can be chosen there, both the one of the app and the one of logs, commands, files and the terminal.
+- The theme mode is chosen there too, instead of in the title bar. It was called the theme before, also in the settings file, so it has to be chosen again.
+- The settings also show the version, the author, and links to the source code and the issues on GitHub.
+
 ## 0.2.0 - 2026-12-31
 
 - The sidebar can be resized with the mouse, and collapsed to its icons. Double-clicking its edge does that as well, and brings the names back.

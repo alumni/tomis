@@ -1,11 +1,12 @@
 //! Tomis, a container manager for Docker and Podman.
 
+pub mod appearance;
 mod assets;
+mod fonts;
 mod format;
 mod runtime;
 mod settings;
 mod stores;
-pub mod theme;
 mod views;
 
 use gpui_kit::component::TitleBar;

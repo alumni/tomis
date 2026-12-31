@@ -1,4 +1,5 @@
 mod actions;
+mod choice;
 mod container_actions;
 mod container_panel;
 mod containers;
@@ -17,6 +18,7 @@ mod pods;
 mod projects;
 mod pulls;
 mod resources;
+mod settings;
 mod shell;
 mod stats;
 mod workspace;

@@ -25,11 +25,21 @@ const FORMAT: ParseOptions = ParseOptions {
 };
 
 /// Anything the file doesn't mention is as usual.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub fonts: FontSettings,
     pub sidebar: SidebarSettings,
-    pub theme: ThemeChoice,
+    pub theme_mode: ThemeModeChoice,
+}
+
+/// Names of font families. Without one it's up to the system.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FontSettings {
+    pub application: Option<String>,
+    /// For logs, commands, files and the terminal.
+    pub monospace: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,7 +72,7 @@ pub enum IconSize {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ThemeChoice {
+pub enum ThemeModeChoice {
     Light,
     Dark,
     /// Whichever the system uses at the time.
@@ -186,14 +196,20 @@ fn input(value: Value) -> CstInputValue {
 mod tests {
     use super::*;
 
-    const CHANGED: Settings = Settings {
-        sidebar: SidebarSettings {
-            collapsed: true,
-            icon_size: IconSize::Small,
-            width: 240,
-        },
-        theme: ThemeChoice::Dark,
-    };
+    fn changed() -> Settings {
+        Settings {
+            fonts: FontSettings {
+                application: Some("Lato".into()),
+                monospace: None,
+            },
+            sidebar: SidebarSettings {
+                collapsed: true,
+                icon_size: IconSize::Small,
+                width: 240,
+            },
+            theme_mode: ThemeModeChoice::Dark,
+        }
+    }
 
     fn file(text: &str) -> (tempfile::TempDir, PathBuf, SettingsFile) {
         let folder = tempfile::tempdir().expect("temp dir");
@@ -211,17 +227,21 @@ mod tests {
         assert_eq!(file.load(), Ok(Settings::default()));
         assert!(!path.exists());
 
-        file.save(&CHANGED).expect("save");
-        assert_eq!(file.load(), Ok(CHANGED));
+        file.save(&changed()).expect("save");
+        assert_eq!(file.load(), Ok(changed()));
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             r#"{
+  "fonts": {
+    "application": "Lato",
+    "monospace": null
+  },
   "sidebar": {
     "collapsed": true,
     "icon_size": "small",
     "width": 240
   },
-  "theme": "dark"
+  "theme_mode": "dark"
 }
 "#
         );
@@ -252,7 +272,7 @@ mod tests {
 "#;
         let (_folder, path, file) = file(text);
         assert_eq!(file.load().expect("load").sidebar.width, 300);
-        file.save(&CHANGED).expect("save");
+        file.save(&changed()).expect("save");
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             r#"// Mine
@@ -265,11 +285,15 @@ mod tests {
         "collapsed": true,
         "icon_size": "small",
     },
-    "theme": "dark",
+    "fonts": {
+        "application": "Lato",
+        "monospace": null,
+    },
+    "theme_mode": "dark",
 }
 "#
         );
-        assert_eq!(file.load(), Ok(CHANGED));
+        assert_eq!(file.load(), Ok(changed()));
     }
 
     #[test]
@@ -281,7 +305,7 @@ mod tests {
         ] {
             let (_folder, path, file) = file(text);
             assert!(file.load().is_err(), "{text}");
-            assert!(file.save(&CHANGED).is_err(), "{text}");
+            assert!(file.save(&changed()).is_err(), "{text}");
             assert_eq!(fs::read_to_string(&path).expect("read"), text);
         }
     }
@@ -291,13 +315,13 @@ mod tests {
         for text in ["", "\n", "// Nothing yet\n", "{}", "\u{feff}{}"] {
             let (_folder, path, file) = file(text);
             assert_eq!(file.load(), Ok(Settings::default()), "{text:?}");
-            file.save(&CHANGED).expect("save");
+            file.save(&changed()).expect("save");
             let saved = fs::read_to_string(&path).expect("read");
             assert!(
                 saved.contains(text.trim_matches(['{', '}', '\n'])),
                 "{saved}"
             );
-            assert_eq!(file.load(), Ok(CHANGED), "{saved}");
+            assert_eq!(file.load(), Ok(changed()), "{saved}");
         }
     }
 
@@ -309,8 +333,8 @@ mod tests {
         ] {
             let (_folder, _, file) = file(text);
             assert!(file.load().is_err());
-            file.save(&CHANGED).expect("save");
-            assert_eq!(file.load(), Ok(CHANGED));
+            file.save(&changed()).expect("save");
+            assert_eq!(file.load(), Ok(changed()));
         }
     }
 
@@ -321,8 +345,8 @@ mod tests {
         let link = folder.path().join("link.json");
         std::os::unix::fs::symlink(&path, &link).expect("link");
         let file = SettingsFile::at(&link);
-        file.save(&CHANGED).expect("save");
+        file.save(&changed()).expect("save");
         assert!(link.is_symlink());
-        assert_eq!(SettingsFile::at(&path).load(), Ok(CHANGED));
+        assert_eq!(SettingsFile::at(&path).load(), Ok(changed()));
     }
 }

@@ -486,11 +486,11 @@ fn stats() {
     }
     tour.save("stats");
     tour.cx
-        .update(|cx| tomis::theme::apply(ThemeMode::Dark, cx));
+        .update(|cx| tomis::appearance::apply(ThemeMode::Dark, cx));
     tour.step();
     tour.save("stats-dark");
     tour.cx
-        .update(|cx| tomis::theme::apply(ThemeMode::Light, cx));
+        .update(|cx| tomis::appearance::apply(ThemeMode::Light, cx));
     tour.click_label(&sandbox.name("bare"));
     tour.click_label("Terminal");
     tour.wait_for("the terminal to give up", |window, _| {
@@ -547,7 +547,7 @@ fn create() {
             .is_some_and(|button| button.disabled() != Some(true))
     });
     tour.cx
-        .update(|cx| tomis::theme::apply(ThemeMode::Dark, cx));
+        .update(|cx| tomis::appearance::apply(ThemeMode::Dark, cx));
     tour.save("create-refused");
     drop(taken);
     tour.click("create");
@@ -612,7 +612,7 @@ fn projects() {
     tour.click("project-down");
     tour.pause();
     tour.cx
-        .update(|cx| tomis::theme::apply(ThemeMode::Dark, cx));
+        .update(|cx| tomis::appearance::apply(ThemeMode::Dark, cx));
     tour.save("project-down");
     tour.click("ok");
     tour.pause();
@@ -690,7 +690,7 @@ x-podman:
     }
     tour.save("containers");
     tour.cx
-        .update(|cx| tomis::theme::apply(ThemeMode::Dark, cx));
+        .update(|cx| tomis::appearance::apply(ThemeMode::Dark, cx));
     tour.step();
     tour.save("containers-dark");
     drop(tour);
@@ -814,7 +814,18 @@ fn drag_sidebar(tour: &mut Tour, places: &[f32]) {
     tour.pause();
 }
 
-/// Starts the app again to see whether the sidebar is as it was left.
+/// Picks a font by its name.
+fn pick_font(tour: &mut Tour, list: &'static str, name: &str) {
+    tour.click(list);
+    tour.pause();
+    tour.save(&format!("settings-{list}"));
+    tour.update(|window, cx| window.input(name, cx));
+    tour.pause();
+    tour.update(|window, cx| window.press("enter", cx));
+    tour.pause();
+}
+
+/// Starts the app again to see whether everything is as it was left.
 fn settings() {
     let folder = tempfile::tempdir().expect("create a folder");
     // Its folder doesn't exist at first either.
@@ -859,23 +870,68 @@ fn settings() {
 
     let mut tour = start();
     assert_eq!(sidebar_width(&mut tour), small);
-    assert!(saved().contains("\"theme\": \"system\""), "{}", saved());
-    tour.click("switch-theme");
+    assert!(
+        saved().contains("\"theme_mode\": \"system\""),
+        "{}",
+        saved()
+    );
+    tour.click_label("Settings");
     tour.pause();
-    tour.save("theme-menu");
-    tour.click_label("Dark");
+    tour.save("settings-light");
+    tour.click("theme-mode-dark");
     tour.pause();
-    tour.save("theme-dark");
-    assert!(saved().contains("\"theme\": \"dark\""), "{}", saved());
+    assert!(saved().contains("\"theme_mode\": \"dark\""), "{}", saved());
+    // The system has it, or the tour couldn't draw anything.
+    let font = tour.update(|_, cx| cx.theme().mono_font_family.to_string());
+    pick_font(&mut tour, "application-font", &font);
+    pick_font(&mut tour, "monospace-font", &font);
+    let picked = format!("\"application\": \"{font}\"");
+    assert!(saved().contains(&picked), "{}", saved());
+    let picked = format!("\"monospace\": \"{font}\"");
+    assert!(saved().contains(&picked), "{}", saved());
+    assert_eq!(
+        tour.update(|_, cx| cx.theme().font_family.to_string()),
+        font
+    );
+    tour.save("settings-dark");
+    // Only one section shows at a time.
+    tour.click_label("About");
+    tour.wait_for_label(concat!("Version ", env!("CARGO_PKG_VERSION")));
+    tour.pause();
+    tour.save("settings-about");
+    tour.update(|window, _| assert!(window.try_find("application-font").is_none()));
+    tour.close_dialog("close");
     drop(tour);
 
     // The system is light here.
     let mut tour = start();
     assert!(tour.update(|_, cx| cx.theme().mode.is_dark()));
-    tour.click("switch-theme");
-    tour.click_label("System");
-    tour.pause();
+    assert_eq!(
+        tour.update(|_, cx| cx.theme().font_family.to_string()),
+        font
+    );
+    tour.click_label("Settings");
+    tour.click("theme-mode-system");
+    pick_font(&mut tour, "application-font", "Default");
     assert!(!tour.update(|_, cx| cx.theme().mode.is_dark()));
+    assert_ne!(
+        tour.update(|_, cx| cx.theme().font_family.to_string()),
+        font
+    );
+    drop(tour);
+
+    // A font that's gone is remembered, but the usual one takes its place.
+    let gone = saved().replace(&format!("\"{font}\""), "\"No such font\"");
+    std::fs::write(&path, &gone).expect("write the settings");
+    let mut tour = start();
+    assert_eq!(
+        tour.update(|_, cx| cx.theme().mono_font_family.to_string()),
+        font
+    );
+    tour.click_label("Settings");
+    tour.pause();
+    tour.save("settings-font-gone");
+    assert_eq!(saved(), gone);
     drop(tour);
 
     // A mistake in the file is reported, and the file left alone.
@@ -1047,7 +1103,7 @@ fn containers() {
     tour.save("container-files");
     tour.click_label("Terminal");
     tour.cx
-        .update(|cx| tomis::theme::apply(ThemeMode::Dark, cx));
+        .update(|cx| tomis::appearance::apply(ThemeMode::Dark, cx));
     tour.step();
     tour.save("terminal-dark");
     tour.click_label("Inspect");
@@ -1057,7 +1113,7 @@ fn containers() {
     tour.pause();
     tour.save("logs-dark");
     tour.cx
-        .update(|cx| tomis::theme::apply(ThemeMode::Light, cx));
+        .update(|cx| tomis::appearance::apply(ThemeMode::Light, cx));
 
     // Stopping changes what's offered.
     tour.click("container-stop");

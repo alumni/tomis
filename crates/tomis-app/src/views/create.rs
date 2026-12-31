@@ -7,7 +7,6 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -21,6 +20,7 @@ use tomis_engine::client::Created;
 use tomis_engine::create::{Draft, Field, MountDraft, NewContainer, PortDraft, Restart};
 use tomis_engine::{Engine, EngineKind, PullProgress};
 
+use super::choice::Choice;
 use crate::runtime;
 use crate::stores::EngineStore;
 
@@ -47,24 +47,6 @@ pub fn open(store: &Entity<EngineStore>, image: Option<&str>, window: &mut Windo
     window.defer(cx, move |window, cx| {
         first.focus_handle(cx).focus(window, cx);
     });
-}
-
-#[derive(Clone)]
-struct Choice<T> {
-    title: SharedString,
-    value: T,
-}
-
-impl<T: Clone + PartialEq> SearchableListItem for Choice<T> {
-    type Value = T;
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &T {
-        &self.value
-    }
 }
 
 type Choices<T> = Entity<SelectState<Vec<Choice<T>>>>;

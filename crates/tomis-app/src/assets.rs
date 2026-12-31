@@ -16,13 +16,20 @@ gpui_kit::assets::icon_assets!(
 /// The app's own icon, drawn for 32 pixels.
 pub const APP_ICON: &str = "tomis.png";
 
+/// The same with more detail, for 64 pixels on screens with twice as many.
+pub const LARGE_APP_ICON: &str = "tomis-large.png";
+
 #[derive(Clone, Copy)]
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == APP_ICON {
-            let icon = include_bytes!("../../../packaging/icons/32.png");
+        let app_icon: Option<&[u8]> = match path {
+            APP_ICON => Some(include_bytes!("../../../packaging/icons/32.png")),
+            LARGE_APP_ICON => Some(include_bytes!("../../../packaging/icons/128.png")),
+            _ => None,
+        };
+        if let Some(icon) = app_icon {
             return Ok(Some(Cow::Borrowed(icon)));
         }
         match Extra.load(path)? {

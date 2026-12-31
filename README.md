@@ -68,6 +68,12 @@ There's no file until something has changed. These are the usual settings:
 
 ```jsonc
 {
+  // Names of fonts, or null for the usual ones.
+  "fonts": {
+    "application": null,
+    // For logs, commands, files and the terminal.
+    "monospace": null
+  },
   "sidebar": {
     "collapsed": false,
     // When it's collapsed. The other one is "small".
@@ -76,7 +82,7 @@ There's no file until something has changed. These are the usual settings:
     "width": 200
   },
   // Or "light" or "dark".
-  "theme": "system"
+  "theme_mode": "system"
 }
 ```
 
