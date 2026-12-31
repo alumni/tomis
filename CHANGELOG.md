@@ -9,6 +9,8 @@ line, because GitHub would show the line breaks.
 - The fonts can be chosen there, both the one of the app and the one of logs, commands, files and the terminal.
 - The theme mode is chosen there too, instead of in the title bar. It was called the theme before, also in the settings file, so it has to be chosen again.
 - The settings also show the version, the author, and links to the source code and the issues on GitHub.
+- A project shows all the services in its Compose file, also those without a container, and each of them can be pulled or brought up by itself.
+- What a command prints for a project or a Podman machine can be closed. It comes back if the command fails.
 
 ## 0.2.0 - 2026-12-31
 

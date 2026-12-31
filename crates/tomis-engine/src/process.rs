@@ -60,9 +60,19 @@ pub fn command(program: &Path) -> Command {
 
 /// Runs a command to its end and returns what it printed.
 pub async fn output(program: &Path, arguments: &[&str], limit: Duration) -> Result<String> {
-    let name = program.file_stem().unwrap_or_default().to_string_lossy();
-    let work = command(program).args(arguments).output();
-    let output = tokio::time::timeout(limit, work)
+    let mut command = command(program);
+    command.args(arguments);
+    output_of(command, limit).await
+}
+
+/// The same for a command that's more than a program and its arguments.
+pub async fn output_of(mut command: Command, limit: Duration) -> Result<String> {
+    let name = Path::new(command.as_std().get_program())
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let output = tokio::time::timeout(limit, command.output())
         .await
         .map_err(|_| Error::Tool(format!("{name} took too long")))?
         .map_err(|error| Error::Tool(format!("{name} couldn't be started: {error}")))?;

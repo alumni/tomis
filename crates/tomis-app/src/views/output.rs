@@ -92,7 +92,19 @@ impl Render for OutputView {
                                     this.store.update(cx, |store, cx| store.stop_job(&key, cx));
                                 })),
                         )
-                    }),
+                    })
+                    .child(
+                        Button::new("close-output")
+                            .icon(IconName::X)
+                            .tooltip("Close the output")
+                            .accessibility_label("Close the output")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let key = this.key.clone().unwrap_or_default();
+                                this.store.update(cx, |store, cx| store.hide_job(&key, cx));
+                            })),
+                    ),
             )
             .child(
                 div()

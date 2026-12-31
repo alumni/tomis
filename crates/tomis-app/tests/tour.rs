@@ -599,7 +599,8 @@ fn projects() {
         println!("no Compose tool, so the project can't be started");
         return;
     }
-    tour.click("project-up");
+    // Its only service, so it does the same as the button for the project.
+    tour.click("service-up");
     tour.wait_for("the project to run", |window, _| {
         window.try_find("project-stop").is_some()
             && window
@@ -608,6 +609,10 @@ fn projects() {
     });
     tour.pause();
     tour.save("project-up");
+    tour.click("close-output");
+    tour.wait_for("the output to close", |window, _| {
+        window.try_find("close-output").is_none() && window.try_find("project-down").is_some()
+    });
     assert_eq!(containers(), 1);
     tour.click("project-down");
     tour.pause();

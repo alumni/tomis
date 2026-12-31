@@ -21,7 +21,7 @@ const ENV_FILES_LABEL: &str = "com.docker.compose.project.environment_file";
 /// Only podman-compose sets this one.
 const PODMAN_COMPOSE_LABEL: &str = "io.podman.compose.project";
 
-const VERSION_LIMIT: Duration = Duration::from_secs(20);
+const QUERY_LIMIT: Duration = Duration::from_secs(20);
 
 /// What a container's labels say about the project it belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,15 +175,19 @@ impl Project {
 }
 
 /// Something only the Compose tools can do, as they need the files.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ComposeAction {
     /// Creates and starts what's missing or changed.
     Up,
+    /// The same for one service and those it depends on.
+    UpService(String),
     /// Removes the project's containers and networks.
     Down {
         with_volumes: bool,
     },
     Pull,
+    /// Only the image of one service.
+    PullService(String),
 }
 
 /// The Compose tools on this machine that work with an engine.
@@ -256,21 +260,41 @@ impl Tools {
         action: ComposeAction,
         endpoint: &Endpoint,
     ) -> impl Stream<Item = Result<String>> + Send + use<> {
-        let missing = source.files.iter().find(|file| !file.is_file());
-        let command = if let Some(file) = missing {
-            Err(Error::Tool(format!(
-                "{} isn't there any more",
-                file.display()
-            )))
-        } else {
-            self.pick(source)
-                .map(|tool| tool.command(source, project, action, endpoint))
-                .map_err(Error::Tool)
-        };
-        match command {
-            Ok(command) => process::lines(command).boxed(),
+        match self.ready(source) {
+            Ok(tool) => process::lines(tool.command(source, project, action, endpoint)).boxed(),
             Err(error) => stream::iter([Err(error)]).boxed(),
         }
+    }
+
+    /// The names of the services in a project's files, sorted.
+    pub async fn services(
+        &self,
+        source: &Source,
+        project: Option<&str>,
+        endpoint: &Endpoint,
+    ) -> Result<Vec<String>> {
+        let command = self
+            .ready(source)?
+            .services_command(source, project, endpoint);
+        let names = process::output_of(command, QUERY_LIMIT).await?;
+        let names = names.lines().map(str::trim);
+        let mut names: Vec<_> = names
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    /// The tool for a project whose files are all there.
+    fn ready(&self, source: &Source) -> Result<&Tool> {
+        if let Some(file) = source.files.iter().find(|file| !file.is_file()) {
+            return Err(Error::Tool(format!(
+                "{} isn't there any more",
+                file.display()
+            )));
+        }
+        self.pick(source).map_err(Error::Tool)
     }
 }
 
@@ -283,7 +307,7 @@ async fn check(program: &str, kind: ToolKind, is_plugin: bool) -> Option<Tool> {
     } else {
         &["version"]
     };
-    let answer = process::output(&program, arguments, VERSION_LIMIT).await;
+    let answer = process::output(&program, arguments, QUERY_LIMIT).await;
     is_version_of(kind, &answer.ok()?).then_some(Tool {
         kind,
         program,
@@ -307,6 +331,38 @@ impl Tool {
         action: ComposeAction,
         endpoint: &Endpoint,
     ) -> Command {
+        let mut command = self.base_command(source, project, endpoint);
+        match action {
+            ComposeAction::Up => command.args(["up", "--detach"]),
+            ComposeAction::UpService(service) => command.args(["up", "--detach"]).arg(service),
+            ComposeAction::Down {
+                with_volumes: false,
+            } => command.arg("down"),
+            ComposeAction::Down { with_volumes: true } => command.args(["down", "--volumes"]),
+            ComposeAction::Pull => command.arg("pull"),
+            ComposeAction::PullService(service) => command.arg("pull").arg(service),
+        };
+        command
+    }
+
+    fn services_command(
+        &self,
+        source: &Source,
+        project: Option<&str>,
+        endpoint: &Endpoint,
+    ) -> Command {
+        let mut command = self.base_command(source, project, endpoint);
+        // Services outside the active profiles can be started by name too.
+        // podman-compose has no way to ask for all of them.
+        if self.kind == ToolKind::DockerCompose {
+            command.args(["--profile", "*"]);
+        }
+        command.args(["config", "--services"]);
+        command
+    }
+
+    /// Everything that comes before what the tool should do.
+    fn base_command(&self, source: &Source, project: Option<&str>, endpoint: &Endpoint) -> Command {
         let mut command = process::command(&self.program);
         command.current_dir(&source.folder).env("NO_COLOR", "1");
         match self.kind {
@@ -332,14 +388,6 @@ impl Tool {
         if let Some(project) = project {
             command.args(["--project-name", project]);
         }
-        match action {
-            ComposeAction::Up => command.args(["up", "--detach"]),
-            ComposeAction::Down {
-                with_volumes: false,
-            } => command.arg("down"),
-            ComposeAction::Down { with_volumes: true } => command.args(["down", "--volumes"]),
-            ComposeAction::Pull => command.arg("pull"),
-        };
         // Whatever the user's settings say, it must be this engine.
         command
             .env("DOCKER_HOST", endpoint.to_string())
@@ -461,6 +509,31 @@ mod tests {
             assert!(down(false).ends_with(" down"));
             assert!(down(true).ends_with(" down --volumes"));
         }
+    }
+
+    #[test]
+    fn one_service_can_be_named() {
+        let endpoint = Endpoint::Unix("/run/engine.sock".into());
+        for kind in [ToolKind::DockerCompose, ToolKind::PodmanCompose] {
+            let run = |action| arguments(&tool(kind).command(&source(), None, action, &endpoint));
+            let up = run(ComposeAction::UpService("web".to_owned()));
+            assert!(up.ends_with(" up --detach web"), "{up}");
+            let pull = run(ComposeAction::PullService("web".to_owned()));
+            assert!(pull.ends_with(" pull web"), "{pull}");
+        }
+    }
+
+    #[test]
+    fn services_are_listed_whatever_their_profile() {
+        let endpoint = Endpoint::Unix("/run/engine.sock".into());
+        let list = |kind| arguments(&tool(kind).services_command(&source(), None, &endpoint));
+        let docker = list(ToolKind::DockerCompose);
+        assert!(
+            docker.ends_with(" --profile * config --services"),
+            "{docker}"
+        );
+        let podman = list(ToolKind::PodmanCompose);
+        assert!(podman.ends_with(".env config --services"), "{podman}");
     }
 
     #[test]

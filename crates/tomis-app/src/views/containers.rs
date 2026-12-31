@@ -118,7 +118,11 @@ fn state_color(state: ContainerState, cx: &App) -> Hsla {
 }
 
 /// A dot in the state's colour, or a spinner while something is being done.
-pub fn state_mark(container: &Container, store: &EngineStore, cx: &App) -> impl IntoElement {
+pub fn state_mark(
+    container: &Container,
+    store: &EngineStore,
+    cx: &App,
+) -> impl IntoElement + use<> {
     div()
         .flex_none()
         .flex()

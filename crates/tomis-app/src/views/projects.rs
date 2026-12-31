@@ -16,7 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, Focusable as _, PathPromptOptions, Render, SharedString,
-    Subscription, WeakEntity, Window, div,
+    Subscription, Task, WeakEntity, Window, div,
 };
 use tomis_engine::ContainerAction;
 use tomis_engine::compose::{ComposeAction, Project, Source};
@@ -98,10 +98,12 @@ fn project_actions(project: &Project, store: &Entity<EngineStore>, cx: &App) -> 
     let state = store.read(cx);
     let ready = state.engine().is_some() && !state.is_working(&project_key(project));
     let has_tool = ready && state.project_problem(project).is_none();
-    let compose = |id, label, icon, action| {
+    let compose = |id, label, icon, action: ComposeAction| {
         let (project, store) = (project.clone(), store.clone());
         Action::new(id, label, icon, has_tool, move |_, cx| {
-            store.update(cx, |store, cx| store.run_compose(&project, action, cx));
+            store.update(cx, |store, cx| {
+                store.run_compose(&project, action.clone(), cx);
+            });
         })
     };
     let mut actions = vec![
@@ -165,6 +167,42 @@ fn project_actions(project: &Project, store: &Entity<EngineStore>, cx: &App) -> 
         actions.push(forget);
     }
     actions
+}
+
+/// What can be done with one service from the project's files.
+fn service_actions(
+    project: &Project,
+    service: &str,
+    store: &Entity<EngineStore>,
+    cx: &App,
+) -> Vec<Action> {
+    let state = store.read(cx);
+    let enabled = state.engine().is_some()
+        && !state.is_working(&project_key(project))
+        && state.project_problem(project).is_none();
+    let compose = |id, label, icon, action: ComposeAction| {
+        let (project, store) = (project.clone(), store.clone());
+        Action::new(id, label, icon, enabled, move |_, cx| {
+            store.update(cx, |store, cx| {
+                store.run_compose(&project, action.clone(), cx);
+            });
+        })
+    };
+    vec![
+        compose(
+            "service-up",
+            "Up: create and start it, and what it depends on",
+            IconName::ArrowUp,
+            ComposeAction::UpService(service.to_owned()),
+        )
+        .with_text("Up"),
+        compose(
+            "service-pull",
+            "Pull its image",
+            IconName::Download,
+            ComposeAction::PullService(service.to_owned()),
+        ),
+    ]
 }
 
 /// Names everything that goes, and leaves the volumes unless told otherwise.
@@ -232,6 +270,13 @@ pub struct ProjectsView {
     list: Entity<List<Project>>,
     /// As it was last seen.
     selected: Option<Project>,
+    /// What the selected project's files describe, or why that's unknown.
+    services: Result<Vec<String>, SharedString>,
+    /// The key of the project they were read for.
+    services_of: Option<String>,
+    _reading: Task<()>,
+    /// Whether a tool was working on the selected project.
+    was_working: bool,
     output: Entity<OutputView>,
     _subscriptions: [Subscription; 2],
 }
@@ -264,6 +309,10 @@ impl ProjectsView {
             store,
             list,
             selected: None,
+            services: Ok(Vec::new()),
+            services_of: None,
+            _reading: Task::ready(()),
+            was_working: false,
             _subscriptions: subscriptions,
         }
     }
@@ -275,7 +324,33 @@ impl ProjectsView {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let key = self.selected.as_ref().map(project_key);
         self.output.update(cx, |output, cx| output.show(key, cx));
+        self.read_services(cx);
         cx.notify();
+    }
+
+    /// Reads the selected project's files again, as they may have changed.
+    fn read_services(&mut self, cx: &mut Context<Self>) {
+        let key = self.selected.as_ref().map(project_key);
+        if self.services_of != key {
+            self.services = Ok(Vec::new());
+            self.services_of = None;
+            self._reading = Task::ready(());
+        }
+        let Some(project) = &self.selected else {
+            return;
+        };
+        let Some(reading) = self.store.read(cx).read_services(project, cx) else {
+            return;
+        };
+        self.services_of = key;
+        self._reading = cx.spawn(async move |this, cx| {
+            let services = reading.await;
+            this.update(cx, |this, cx| {
+                this.services = services.map_err(|error| error.to_string().into());
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -300,6 +375,15 @@ impl ProjectsView {
             }
             Some(_) => {}
         }
+        let key = self.selected.as_ref().map(project_key);
+        let store = self.store.read(cx);
+        let is_working = key.as_deref().is_some_and(|key| store.is_working(key));
+        let has_finished = self.was_working && !is_working;
+        self.was_working = is_working;
+        // They can't be read before the Compose tools are found.
+        if has_finished || self.services_of != key {
+            self.read_services(cx);
+        }
     }
 
     fn open(&mut self, source: Source, cx: &mut Context<Self>) {
@@ -317,25 +401,52 @@ impl ProjectsView {
         self.follow(cx);
     }
 
+    /// The project's containers, and its services that have none.
+    fn members(&self, project: &Project, cx: &App) -> Vec<group::Member> {
+        let services = self.services.as_deref().unwrap_or_default();
+        let mut missing: Vec<_> = services.iter().map(String::as_str).collect();
+        let mut members = Vec::new();
+        for container in &project.containers {
+            let compose = container.compose.as_ref();
+            let service = compose.map_or("", |compose| &compose.service);
+            // A service can have several containers. The first gets the buttons.
+            let is_first = missing.contains(&service);
+            missing.retain(|name| *name != service);
+            members.push(group::Member {
+                part: service.to_owned().into(),
+                container: Some(container.clone()),
+                actions: if is_first {
+                    service_actions(project, service, &self.store, cx)
+                } else {
+                    Vec::new()
+                },
+            });
+        }
+        members.extend(missing.into_iter().map(|service| group::Member {
+            part: service.to_owned().into(),
+            container: None,
+            actions: service_actions(project, service, &self.store, cx),
+        }));
+        members.sort_by(|a, b| a.part.cmp(&b.part));
+        members
+    }
+
     fn panel(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
-        let members: Vec<_> = project
-            .containers
-            .iter()
-            .map(|container| {
-                let compose = container.compose.as_ref();
-                let service = compose.map(|compose| compose.service.clone());
-                (service.unwrap_or_default().into(), container.clone())
-            })
-            .collect();
-        let problem = store.project_problem(project);
+        let members = self.members(project, cx);
+        let problem = store.project_problem(project).map(SharedString::from);
+        let problem = problem.or_else(|| {
+            let error = self.services.as_ref().err()?;
+            Some(format!("Its services can't be listed: {error}").into())
+        });
         let output = store
             .job(&project_key(project))
+            .filter(|job| job.is_shown)
             .map(|_| self.output.clone());
         let top = if members.is_empty() {
             facts::notice("It has no containers. “Up” creates and starts them.", cx)
         } else {
-            group::members(&members, &self.store, cx)
+            group::members(members, &self.store, cx)
         };
         let close = close_button().on_click(cx.listener(|this, _, _, cx| this.close(cx)));
         v_flex()

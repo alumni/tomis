@@ -212,6 +212,7 @@ impl MachinesView {
     fn panel(&self, name: &str, cx: &mut Context<Self>) -> AnyElement {
         let machine = self.machine(cx);
         let output = self.store.read(cx).job(&machine_key(name));
+        let output = output.filter(|job| job.is_shown);
         let output = output.map(|_| self.output.clone().into_any_element());
         let actions = machine
             .as_ref()

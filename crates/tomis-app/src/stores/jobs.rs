@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use futures::{Stream, StreamExt as _};
-use gpui_kit::{Context, SharedString, Task};
+use gpui_kit::{App, Context, SharedString, Task};
 use tomis_engine::Result;
 use tomis_engine::compose::{ComposeAction, Project, Source};
 use tomis_engine::machine::{self, Machine, MachineAction};
@@ -20,6 +20,8 @@ pub struct Job {
     pub lines: VecDeque<SharedString>,
     /// `None` while it's going on.
     pub outcome: Option<std::result::Result<(), SharedString>>,
+    /// Whether the user wants to see what it prints.
+    pub is_shown: bool,
     /// Dropping it stops the tool.
     _work: Task<()>,
 }
@@ -40,6 +42,12 @@ pub fn project_key(project: &Project) -> String {
         Some(file) => format!("project:{}:{}", project.name, file.display()),
         None => format!("project:{}", project.name),
     }
+}
+
+/// Until something was created, only the tool knows the real name.
+fn known_name(project: &Project) -> Option<&str> {
+    let source = project.source.as_ref()?;
+    source.started_with.map(|_| project.name.as_str())
 }
 
 pub fn machine_key(name: &str) -> String {
@@ -63,6 +71,14 @@ impl EngineStore {
             job._work = Task::ready(());
             job.outcome = Some(Err("Stopped".into()));
             self.refresh();
+            cx.notify();
+        }
+    }
+
+    /// Hides what a job prints. The job goes on, and shows again if it fails.
+    pub fn hide_job(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(job) = self.jobs.get_mut(key) {
+            job.is_shown = false;
             cx.notify();
         }
     }
@@ -109,6 +125,7 @@ impl EngineStore {
             this.update(cx, |this, cx| {
                 if let Some(job) = this.jobs.get_mut(&id) {
                     if let Some(message) = &problem {
+                        job.is_shown = true;
                         cx.emit(Notice::Failed {
                             title: format!("{} failed", job.title).into(),
                             message: message.clone(),
@@ -128,6 +145,7 @@ impl EngineStore {
                 title: title.into(),
                 lines: VecDeque::new(),
                 outcome: None,
+                is_shown: true,
                 _work: work,
             },
         );
@@ -186,6 +204,20 @@ impl EngineStore {
         }
     }
 
+    /// Reads the services from a project's files. `None` while they can't be
+    /// used, which `project_problem` explains.
+    pub fn read_services(&self, project: &Project, cx: &App) -> Option<Task<Result<Vec<String>>>> {
+        if self.project_problem(project).is_some() {
+            return None;
+        }
+        let endpoint = self.engine()?.endpoint().clone();
+        let (tools, source) = (self.tools.clone()?, project.source.clone()?);
+        let name = known_name(project).map(str::to_owned);
+        Some(runtime::spawn(cx, async move {
+            tools.services(&source, name.as_deref(), &endpoint).await
+        }))
+    }
+
     pub fn run_compose(
         &mut self,
         project: &Project,
@@ -197,14 +229,14 @@ impl EngineStore {
         else {
             return;
         };
-        // Until something was created, only the tool knows the real name.
-        let name = source.started_with.map(|_| project.name.as_str());
-        let output = tools.run(source, name, action, engine.endpoint());
-        let title = match action {
+        let title = match &action {
             ComposeAction::Up => format!("Up {}", project.name),
+            ComposeAction::UpService(service) => format!("Up {service} of {}", project.name),
             ComposeAction::Down { .. } => format!("Down {}", project.name),
             ComposeAction::Pull => format!("Pull {}", project.name),
+            ComposeAction::PullService(service) => format!("Pull {service} of {}", project.name),
         };
+        let output = tools.run(source, known_name(project), action, engine.endpoint());
         let key = project_key(project);
         // Stays in the list when its last container goes, to be started again.
         if !self.opened.iter().any(|opened| project_key(opened) == key) {

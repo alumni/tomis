@@ -38,44 +38,72 @@ pub fn header(
         .child(close)
 }
 
-/// Containers with what they do in the group. A click leads to them.
-pub fn members(
-    containers: &[(SharedString, Container)],
-    store: &Entity<EngineStore>,
-    cx: &App,
-) -> AnyElement {
-    let rows = containers.iter().map(|(part, container)| {
-        let id = container.id.clone();
-        let opener = store.clone();
+/// A row in a group.
+pub struct Member {
+    /// What it does in the group. May be empty.
+    pub part: SharedString,
+    /// `None` if it wasn't created yet.
+    pub container: Option<Container>,
+    pub actions: Vec<Action>,
+}
+
+/// What's in a group. A click on a container leads to it.
+pub fn members(members: Vec<Member>, store: &Entity<EngineStore>, cx: &App) -> AnyElement {
+    let rows = members.into_iter().map(|member| {
+        let Member {
+            part,
+            container,
+            actions,
+        } = member;
+        let (id, name, state) = match &container {
+            Some(container) => (
+                format!("member-{}", container.id),
+                container.name.clone(),
+                state_text(container),
+            ),
+            None => (format!("part-{part}"), String::new(), "Not created".into()),
+        };
         h_flex()
-            .id(SharedString::from(format!("member-{}", container.id)))
+            .id(SharedString::from(id))
             .px_4()
             .py_1()
             .gap_3()
-            .cursor_pointer()
-            .hover(|row| row.bg(cx.theme().muted))
-            .on_click(move |_, _, cx| {
-                opener.update(cx, |store, cx| store.show_container(&id, cx));
+            .map(|row| match container {
+                Some(container) => {
+                    let mark = state_mark(&container, store.read(cx), cx);
+                    let (id, opener) = (container.id.clone(), store.clone());
+                    row.cursor_pointer()
+                        .hover(|row| row.bg(cx.theme().muted))
+                        .on_click(move |_, _, cx| {
+                            opener.update(cx, |store, cx| store.show_container(&id, cx));
+                        })
+                        .child(mark)
+                }
+                None => row.child(div().flex_none().size_3()),
             })
-            .child(state_mark(container, store.read(cx), cx))
             .when(!part.is_empty(), |row| {
-                row.child(div().flex_none().w(px(160.)).truncate().child(part.clone()))
+                row.child(div().flex_none().w(px(160.)).truncate().child(part))
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(container.name.clone()),
-            )
+            .child(div().flex_1().min_w_0().truncate().child(name))
             .child(
                 div()
                     .flex_none()
                     .w(px(220.))
                     .truncate()
                     .text_color(cx.theme().muted_foreground)
-                    .child(state_text(container)),
+                    .child(state),
             )
+            .when(!actions.is_empty(), |row| {
+                row.child(
+                    h_flex()
+                        .id("actions")
+                        .flex_none()
+                        .gap_1()
+                        // Otherwise the click would lead to the container too.
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .children(actions.into_iter().map(Action::button)),
+                )
+            })
     });
     v_flex()
         .id("members")

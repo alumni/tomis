@@ -13,7 +13,8 @@ on Linux, Windows and macOS.
 - **Images, volumes and networks:** list and remove them, pull images, and see
   the files of volumes and images, and the layers those of an image came from.
 - **Compose:** see the projects that exist, and bring one up or down from its
-  file. This needs Docker Compose or podman-compose.
+  file. Single services can be pulled and brought up too. This needs Docker
+  Compose or podman-compose.
 - **Podman:** pods, and Podman machines.
 
 Tomis finds the engines on your computer by itself, and `DOCKER_HOST` too if

@@ -180,12 +180,16 @@ impl PodsView {
             .containers
             .iter()
             .filter_map(|member| Some((SharedString::default(), store.container(&member.id)?)))
-            .map(|(part, container)| (part, container.clone()))
+            .map(|(part, container)| group::Member {
+                part,
+                container: Some(container.clone()),
+                actions: Vec::new(),
+            })
             .collect();
         let top = if members.is_empty() {
             facts::notice("It has no containers.", cx)
         } else {
-            group::members(&members, &self.store, cx)
+            group::members(members, &self.store, cx)
         };
         let close = close_button().on_click(cx.listener(|this, _, _, cx| this.close(cx)));
         v_flex()
