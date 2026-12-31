@@ -3,7 +3,7 @@
 Each release's notes on GitHub are its section here. Every point stays on one
 line, because GitHub would show the line breaks.
 
-## Unreleased
+## 0.3.1 - 2026-12-31
 
 - On Windows, the app has its icon in the taskbar, the Start menu and Explorer.
 - On Linux with X11, the window has its icon even if Tomis isn't installed, as with the AppImage.
