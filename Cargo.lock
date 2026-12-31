@@ -7661,8 +7661,10 @@ name = "tomis"
 version = "0.3.0"
 dependencies = [
  "dirs 7.0.0",
+ "embed-resource",
  "futures",
  "gpui-kit",
+ "image",
  "jiff 1.1.1",
  "jsonc-parser",
  "reqwest 0.13.5",

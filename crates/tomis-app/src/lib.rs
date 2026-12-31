@@ -74,6 +74,8 @@ pub fn open_window(
         // The app draws its title bar everywhere, so that it looks the same.
         window_decorations: Some(WindowDecorations::Client),
         app_id: Some(APP_ID.into()),
+        #[cfg(target_os = "linux")]
+        icon: window_icon(),
         ..TitleBar::window_options()
     };
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
@@ -84,6 +86,15 @@ pub fn open_window(
     cx.spawn(async move |_| Ok(opening.await?.0))
 }
 
+/// The icon X11 shows for the window. It's needed when `tomis.desktop` isn't
+/// installed, as with the AppImage. Wayland has only the desktop file.
+#[cfg(target_os = "linux")]
+fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    let png = include_bytes!("../../../packaging/icons/128.png");
+    let icon = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+    Some(std::sync::Arc::new(icon.into_rgba8()))
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::TestAppContext;
@@ -91,5 +102,11 @@ mod tests {
     #[gpui_kit::test]
     fn key_bindings_are_valid(cx: &mut TestAppContext) {
         cx.update(super::bind_keys);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_window_icon_can_be_read() {
+        assert!(super::window_icon().is_some());
     }
 }

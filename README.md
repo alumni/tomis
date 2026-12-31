@@ -37,6 +37,8 @@ anything as recent.
 - **Debian and Ubuntu:** `sudo apt install ./tomis_*.deb`
 - **Arch Linux (x64):** `sudo pacman -U tomis-*.pkg.tar.zst`
 - **AppImage:** make it executable with `chmod +x tomis_*.AppImage`, and run it.
+  On Wayland its window has the icon of Tomis only once the AppImage is in your
+  apps menu, which a tool such as AppImageLauncher or Gear Lever does.
 - **Anything else:** unpack the archive into your home folder with
   `tar xzf tomis_*.tar.gz --strip-components=1 -C ~/.local`
 
