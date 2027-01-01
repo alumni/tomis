@@ -7,6 +7,7 @@ line, because GitHub would show the line breaks.
 
 - With podman-compose, a project also shows the services that are in a profile, and each of them can be pulled or brought up by itself.
 - Taking a project down also removes the containers of services that are in a profile. They were left running before.
+- The daily check for updates can be turned off in the settings. The button there still checks at any time.
 
 ## 0.3.1 - 2026-12-31
 

@@ -27,12 +27,25 @@ const FORMAT: ParseOptions = ParseOptions {
 };
 
 /// Anything the file doesn't mention is as usual.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Whether that happens by itself. The user can always ask for it.
+    pub check_for_updates: bool,
     pub fonts: FontSettings,
     pub sidebar: SidebarSettings,
     pub theme_mode: ThemeModeChoice,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            check_for_updates: true,
+            fonts: FontSettings::default(),
+            sidebar: SidebarSettings::default(),
+            theme_mode: ThemeModeChoice::default(),
+        }
+    }
 }
 
 /// Names of font families. Without one it's up to the system.
@@ -203,6 +216,7 @@ mod tests {
 
     fn changed() -> Settings {
         Settings {
+            check_for_updates: false,
             fonts: FontSettings {
                 application: Some("Lato".into()),
                 monospace: None,
@@ -236,6 +250,7 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             r#"{
+  "check_for_updates": false,
   "fonts": {
     "application": "Lato",
     "monospace": null
@@ -258,6 +273,7 @@ mod tests {
         let settings = file.load().expect("load");
         assert!(settings.sidebar.collapsed);
         assert_eq!(settings.sidebar.icon_size, IconSize::Normal);
+        assert!(settings.check_for_updates);
     }
 
     #[test]
@@ -286,6 +302,7 @@ mod tests {
         "other": [1, 2,], // last
         "collapsed": true,
     },
+    "check_for_updates": false,
     "fonts": {
         "application": "Lato",
         "monospace": null,

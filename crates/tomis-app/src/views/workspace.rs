@@ -134,6 +134,9 @@ impl Workspace {
             Settings::default()
         });
         appearance::sync(&settings, window, cx);
+        updates.update(cx, |updates, cx| {
+            updates.set_automatic(settings.check_for_updates, cx);
+        });
         let state_file = settings_file.state_file();
         let subscriptions = [
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -202,6 +205,9 @@ impl Workspace {
     ) {
         change(&mut self.settings);
         appearance::sync(&self.settings, window, cx);
+        self.updates.update(cx, |updates, cx| {
+            updates.set_automatic(self.settings.check_for_updates, cx);
+        });
         self.save_settings(window, cx);
         cx.notify();
     }

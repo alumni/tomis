@@ -2,6 +2,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::sidebar::{SidebarItem as _, SidebarMenu, SidebarMenuItem};
@@ -164,6 +165,33 @@ impl SettingsView {
                 cx.notify();
             }))
     }
+
+    fn about(&self, cx: &Context<Self>) -> Div {
+        let updates = v_flex()
+            .gap_2()
+            .child(update_card(&self.updates, cx))
+            .child(self.automatic_updates(cx));
+        page()
+            .gap_4()
+            .child(about_app(cx))
+            .child(updates)
+            .child(about_project(cx))
+    }
+
+    fn automatic_updates(&self, cx: &Context<Self>) -> impl IntoElement {
+        Checkbox::new("check-automatically")
+            .label("Check for updates automatically")
+            .checked(self.updates.read(cx).is_automatic())
+            .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                let _ = this.workspace.update(cx, |workspace, cx| {
+                    workspace.change_settings(
+                        |settings| settings.check_for_updates = *checked,
+                        window,
+                        cx,
+                    );
+                });
+            }))
+    }
 }
 
 /// Starts with only the font in use, because it takes a moment to find others.
@@ -235,7 +263,7 @@ fn page() -> Div {
     v_flex().gap_3()
 }
 
-fn about(updates: &Entity<Updates>, cx: &App) -> Div {
+fn about_app(cx: &App) -> Div {
     let version = div()
         .id("about-version")
         .test_support()
@@ -244,7 +272,7 @@ fn about(updates: &Entity<Updates>, cx: &App) -> Div {
         .pb_0p5()
         .text_color(cx.theme().muted_foreground)
         .child(VERSION);
-    let app = h_flex()
+    h_flex()
         .gap_3()
         // The icon has a margin of its own.
         .ml(px(-4.))
@@ -264,7 +292,10 @@ fn about(updates: &Entity<Updates>, cx: &App) -> Div {
                         .text_color(cx.theme().muted_foreground)
                         .child(DESCRIPTION),
                 ),
-        );
+        )
+}
+
+fn about_project(cx: &App) -> Div {
     let links = h_flex()
         .gap_5()
         .child(outside_link("open-repository", "Source code", REPOSITORY))
@@ -274,11 +305,7 @@ fn about(updates: &Entity<Updates>, cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
         .child("Made by")
         .child(link("open-author", AUTHOR, AUTHOR_PAGE));
-    page()
-        .gap_4()
-        .child(app)
-        .child(update_card(updates, cx))
-        .child(v_flex().gap_1().child(links).child(author))
+    v_flex().gap_1().child(links).child(author)
 }
 
 /// Always as high, whatever there is to say.
@@ -316,7 +343,8 @@ fn update_card(updates: &Entity<Updates>, cx: &App) -> Div {
         }
         (Some(problem), _) => problem.clone(),
         (None, Some(last)) => format!("Last checked {last}").into(),
-        (None, None) => "Tomis usually does it once a day".into(),
+        (None, None) if state.is_automatic() => "Tomis usually does it once a day".into(),
+        (None, None) => "Tomis only does it when you ask".into(),
     };
     let text = v_flex()
         .flex_1()
@@ -425,7 +453,7 @@ impl Render for SettingsView {
             .into_any_element();
         let content = match self.section {
             Section::Appearance => self.appearance(cx),
-            Section::About => about(&self.updates, cx),
+            Section::About => self.about(cx),
         };
         h_flex()
             .items_stretch()

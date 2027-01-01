@@ -922,6 +922,18 @@ fn settings() {
     tour.wait_for_label("Tomis is up to date");
     tour.pause();
     tour.save("settings-about");
+    assert!(
+        saved().contains("\"check_for_updates\": true"),
+        "{}",
+        saved()
+    );
+    tour.click("check-automatically");
+    tour.pause();
+    assert!(
+        saved().contains("\"check_for_updates\": false"),
+        "{}",
+        saved()
+    );
     tour.update(|window, _| assert!(window.try_find("application-font").is_none()));
     tour.close_dialog("close");
     drop(tour);
@@ -937,7 +949,15 @@ fn settings() {
         window.try_find("open-latest-release").is_some()
     });
     tour.pause();
+    // It was left off, which doesn't hide an update that's known.
     tour.save("settings-update");
+    tour.click("check-automatically");
+    tour.pause();
+    assert!(
+        saved().contains("\"check_for_updates\": true"),
+        "{}",
+        saved()
+    );
     tour.close_dialog("close");
     assert_eq!(
         tour.update(|_, cx| cx.theme().font_family.to_string()),

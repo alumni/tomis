@@ -71,6 +71,8 @@ There's no file until something has changed. These are the usual settings:
 
 ```jsonc
 {
+  // Whether to do it once a day.
+  "check_for_updates": true,
   // Names of fonts, or null for the usual ones.
   "fonts": {
     "application": null,
@@ -88,7 +90,8 @@ There's no file until something has changed. These are the usual settings:
 ```
 
 Tomis asks GitHub for its latest version at most once every 24 hours, unless you
-check for updates yourself in the settings.
+check for updates yourself in the settings. You can turn off the daily check
+there too, and then Tomis only asks when you do.
 
 ## Contributing
 

@@ -27,28 +27,44 @@ pub struct Updates {
     /// Why the last check didn't work, if it was in this run.
     problem: Option<SharedString>,
     checking: Option<Task<()>>,
-    _schedule: Task<()>,
+    /// Checks now and then, unless the user doesn't want that.
+    schedule: Option<Task<()>>,
 }
 
 impl Updates {
-    pub fn new(file: StateFile, cx: &mut Context<Self>) -> Self {
-        Self::with_address(file, LATEST_RELEASE, cx)
+    /// Doesn't check anything until it's asked to.
+    pub fn new(file: StateFile) -> Self {
+        Self::with_address(file, LATEST_RELEASE)
     }
 
-    fn with_address(file: StateFile, address: &'static str, cx: &mut Context<Self>) -> Self {
-        let schedule = cx.spawn(async move |this, cx| {
-            while this.update(cx, Self::check_if_due).is_ok() {
-                cx.background_executor().timer(LOOK_AGAIN).await;
-            }
-        });
+    fn with_address(file: StateFile, address: &'static str) -> Self {
         Self {
             record: file.load().update_check,
             file,
             address,
             problem: None,
             checking: None,
-            _schedule: schedule,
+            schedule: None,
         }
+    }
+
+    /// Whether to check once a day. A check that's under way still finishes.
+    pub fn set_automatic(&mut self, is_automatic: bool, cx: &mut Context<Self>) {
+        if is_automatic == self.is_automatic() {
+            return;
+        }
+        self.schedule = is_automatic.then(|| {
+            cx.spawn(async move |this, cx| {
+                while this.update(cx, Self::check_if_due).is_ok() {
+                    cx.background_executor().timer(LOOK_AGAIN).await;
+                }
+            })
+        });
+        cx.notify();
+    }
+
+    pub fn is_automatic(&self) -> bool {
+        self.schedule.is_some()
     }
 
     /// The latest version, if it's newer than this one.
@@ -221,11 +237,27 @@ mod tests {
     }
 
     fn start(folder: &Path, address: &'static str, cx: &mut TestAppContext) -> Entity<Updates> {
+        let updates = start_quietly(file(folder), address, cx);
+        set_automatic(&updates, true, cx);
+        updates
+    }
+
+    /// Without the checks that nobody asked for.
+    fn start_quietly(
+        file: StateFile,
+        address: &'static str,
+        cx: &mut TestAppContext,
+    ) -> Entity<Updates> {
         cx.executor().allow_parking();
         cx.update(|cx| runtime::init(cx).expect("runtime"));
-        let updates = cx.new(|cx| Updates::with_address(file(folder), address, cx));
+        let updates = cx.new(|_| Updates::with_address(file, address));
         cx.run_until_parked();
         updates
+    }
+
+    fn set_automatic(updates: &Entity<Updates>, is_automatic: bool, cx: &mut TestAppContext) {
+        updates.update(cx, |updates, cx| updates.set_automatic(is_automatic, cx));
+        cx.run_until_parked();
     }
 
     fn finish(updates: &Entity<Updates>, cx: &mut TestAppContext) {
@@ -328,12 +360,55 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn only_the_user_can_check_when_its_turned_off(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temp dir");
+        remember(
+            folder.path(),
+            Timestamp::UNIX_EPOCH,
+            Version::new(999, 0, 0),
+        );
+        let (address, requests) = serve("200 OK", r#"{"tag_name": "v999.0.1"}"#);
+        let updates = start_quietly(file(folder.path()), address, cx);
+        // The check is due, but it's turned off before it can start.
+        updates.update(cx, |updates, cx| {
+            updates.set_automatic(true, cx);
+            updates.set_automatic(false, cx);
+        });
+        cx.executor().advance_clock(LOOK_AGAIN * 2);
+        cx.run_until_parked();
+        updates.read_with(cx, |updates, _| {
+            assert!(!updates.is_checking());
+            assert_eq!(updates.available(), Some(&Version::new(999, 0, 0)));
+        });
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+
+        updates.update(cx, |updates, cx| updates.check(cx));
+        finish(&updates, cx);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        updates.read_with(cx, |updates, _| {
+            assert_eq!(updates.available(), Some(&Version::new(999, 0, 1)));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn turning_it_on_checks_if_its_due(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let (address, requests) = serve("200 OK", r#"{"tag_name": "v0.0.1"}"#);
+        let updates = start_quietly(file(folder.path()), address, cx);
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        // It isn't due any more after the first time.
+        for is_automatic in [true, true, false, true] {
+            set_automatic(&updates, is_automatic, cx);
+            finish(&updates, cx);
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[gpui_kit::test]
     fn without_a_record_only_the_user_can_check(cx: &mut TestAppContext) {
         let (address, requests) = serve("200 OK", r#"{"tag_name": "v0.0.1"}"#);
-        cx.executor().allow_parking();
-        cx.update(|cx| runtime::init(cx).expect("runtime"));
-        let updates = cx.new(|cx| Updates::with_address(StateFile::new(None), address, cx));
-        cx.run_until_parked();
+        let updates = start_quietly(StateFile::new(None), address, cx);
+        set_automatic(&updates, true, cx);
         assert!(!updates.read_with(cx, |updates, _| updates.is_checking()));
         assert_eq!(requests.load(Ordering::SeqCst), 0);
         updates.update(cx, |updates, cx| updates.check(cx));
