@@ -52,6 +52,7 @@ pub fn run() {
 /// Sets up everything windows rely on.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    tomis_terminal::init(cx);
     runtime::init(cx).expect("the system can start threads");
     cx.on_action(|_: &Quit, cx| cx.quit());
     // Not the window's own, which wouldn't hear of it while nothing is focused.

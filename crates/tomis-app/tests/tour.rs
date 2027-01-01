@@ -700,6 +700,25 @@ fn terminal_panel() {
     tour.pause();
     tour.save("panel");
 
+    // Tab is for the program, not for moving on to the next button.
+    let typed = tempfile::NamedTempFile::new().expect("a file");
+    let command = format!("cat > '{}'", typed.path().display());
+    tour.update(|window, cx| {
+        window.input(&command, cx);
+        window.press("enter", cx);
+    });
+    tour.pause();
+    tour.update(|window, cx| {
+        window.input("a", cx);
+        window.press("tab", cx);
+        window.input("b", cx);
+        window.press("enter", cx);
+        window.press("ctrl-d", cx);
+    });
+    tour.wait_for("what was typed", |_, _| {
+        std::fs::read(typed.path()).is_ok_and(|text| text == b"a\tb\n")
+    });
+
     // The key hides it and brings back what was in it.
     tour.update(|window, cx| window.press("ctrl-`", cx));
     tour.wait_for("the panel to hide", |window, _| !is_open(window));

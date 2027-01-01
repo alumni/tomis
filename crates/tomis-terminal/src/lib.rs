@@ -8,4 +8,4 @@ mod view;
 
 pub use emulator::{Emulator, GridSize};
 pub use palette::Palette;
-pub use view::{Appearance, TerminalEvent, TerminalView};
+pub use view::{Appearance, TerminalEvent, TerminalView, init};

@@ -7,14 +7,29 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontStyle,
-    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString, Size, StrikethroughStyle, Task,
-    TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill, font, outline, point, px, size,
+    FontWeight, Hsla, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString, Size,
+    StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle, Window, actions, canvas, div,
+    fill, font, outline, point, px, size,
 };
 
 use crate::emulator::{Emulator, GridSize, Place};
 use crate::keys;
 use crate::palette::Palette;
+
+actions!(terminal, [Tab, BackTab]);
+
+/// The terminal's name for key bindings.
+const CONTEXT: &str = "Terminal";
+
+/// Keeps the keys that move the focus elsewhere for the program. Call it once,
+/// after what binds those.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", Tab, Some(CONTEXT)),
+        KeyBinding::new("shift-tab", BackTab, Some(CONTEXT)),
+    ]);
+}
 
 const FONT_SIZE: Pixels = px(13.);
 const LINE_HEIGHT: Pixels = px(18.);
@@ -344,8 +359,14 @@ impl Render for TerminalView {
         div()
             .id("terminal")
             .test_support()
-            .key_context("Terminal")
+            .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Tab, _, cx| {
+                this.type_in(b"\t".to_vec(), cx);
+            }))
+            .on_action(cx.listener(|this, _: &BackTab, _, cx| {
+                this.type_in(b"\x1b[Z".to_vec(), cx);
+            }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
