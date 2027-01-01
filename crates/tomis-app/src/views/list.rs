@@ -3,8 +3,10 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::ops::Range;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::{List as Rows, ListDelegate, ListEvent, ListItem, ListState};
@@ -16,7 +18,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Entity, EventEmitter, HighlightStyle, MouseButton,
+    Anchor, AnyElement, App, Context, ElementId, Entity, EventEmitter, HighlightStyle, MouseButton,
     MouseDownEvent, Render, ScrollStrategy, SharedString, StyledText, Subscription,
     TestSupportExt as _, WeakEntity, Window, div, px,
 };
@@ -112,17 +114,28 @@ impl Name {
 
     /// One text, so that it's cut as one where there's no room.
     pub fn render(&self, cx: &App) -> AnyElement {
+        StyledText::new(self.text())
+            .with_highlights(self.faint(cx))
+            .into_any_element()
+    }
+
+    /// As `render`, and the text can be selected.
+    pub fn selectable(&self, id: impl Into<ElementId>, cx: &App) -> AnyElement {
+        SelectableText::new(id, self.text())
+            .in_paint_order()
+            .highlights(self.faint(cx))
+            .into_any_element()
+    }
+
+    fn faint(&self, cx: &App) -> impl Iterator<Item = (Range<usize>, HighlightStyle)> + use<> {
         let style = HighlightStyle {
             color: Some(cx.theme().muted_foreground),
             ..Default::default()
         };
-        let text = self.text();
         let main = self.start.len()..self.start.len() + self.main.len();
-        let faint = [0..main.start, main.end..text.len()];
+        let faint = [0..main.start, main.end..self.text().len()];
         let faint = faint.into_iter().filter(|part| !part.is_empty());
-        StyledText::new(text)
-            .with_highlights(faint.map(|part| (part, style)))
-            .into_any_element()
+        faint.map(move |part| (part, style))
     }
 }
 

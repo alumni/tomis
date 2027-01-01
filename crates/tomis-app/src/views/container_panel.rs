@@ -20,7 +20,7 @@ use tomis_engine::{ContainerAction, ContainerDetails, Engine};
 use super::container_actions;
 use super::containers::{state_mark, state_text};
 use super::contents::{Contents, Owner};
-use super::facts;
+use super::facts::{self, Facts as _};
 use super::files::FilesView;
 use super::list::Name;
 use super::logs::LogView;
@@ -293,7 +293,7 @@ impl ContainerPanel {
         };
         let id = facts::copied(
             "copy-id",
-            short_id(&details.id).to_owned(),
+            facts::text("id", short_id(&details.id).to_owned()),
             details.id.clone(),
             "Copy the full ID",
         );
@@ -301,14 +301,14 @@ impl ContainerPanel {
         let words: Vec<_> = details.command.split_whitespace().collect();
         let command = div()
             .line_clamp(3)
-            .child(facts::or_dash(&words.join(" ")))
+            .child(facts::text("command", facts::or_dash(&words.join(" "))))
             .into_any_element();
         let image = if details.image.is_empty() {
-            facts::or_dash("").into_any_element()
+            facts::text("image", facts::or_dash(""))
         } else {
             facts::copied(
                 "copy-image",
-                Name::image(&details.image).render(cx),
+                Name::image(&details.image).selectable("image", cx),
                 details.image.clone(),
                 "Copy the image",
             )
@@ -317,18 +317,18 @@ impl ContainerPanel {
             .item("ID", id, 1)
             .item("Image", image, 1)
             .item("Command", command, 2)
-            .item("Created", format::local(&details.created), 1)
-            .item(
+            .fact("Created", format::local(&details.created), 1)
+            .fact(
                 "Started",
                 facts::or_dash(&format::local(&details.started)),
                 1,
             )
-            .item("Ports", facts::or_dash(&self.container.ports_label()), 1);
+            .fact("Ports", facts::or_dash(&self.container.ports_label()), 1);
         if !details.finished.is_empty() {
-            list = list.item("Finished", format::local(&details.finished), 1);
+            list = list.fact("Finished", format::local(&details.finished), 1);
         }
         if let Some(code) = details.exit_code {
-            list = list.item("Exit code", code.to_string(), 1);
+            list = list.fact("Exit code", code.to_string(), 1);
         }
         for (label, value) in [
             ("Error", &details.error),
@@ -338,11 +338,11 @@ impl ContainerPanel {
             ("User", &details.user),
         ] {
             if !value.is_empty() {
-                list = list.item(label, value.clone(), 1);
+                list = list.fact(label, value.clone(), 1);
             }
         }
         if let Some(compose) = &self.container.compose {
-            list = list.item("Project", compose.project.clone(), 1);
+            list = list.fact("Project", compose.project.clone(), 1);
         }
         let mounts = details.mounts.iter().map(|mount| {
             let access = if mount.read_only { " (read-only)" } else { "" };

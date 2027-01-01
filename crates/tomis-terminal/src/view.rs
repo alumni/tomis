@@ -3,6 +3,7 @@
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::base::TextSelection;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -17,17 +18,18 @@ use crate::emulator::{Emulator, GridSize, Place};
 use crate::keys::{self, Pointer};
 use crate::palette::Palette;
 
-actions!(terminal, [Tab, BackTab]);
+actions!(terminal, [Tab, BackTab, Interrupt]);
 
 /// The terminal's name for key bindings.
 const CONTEXT: &str = "Terminal";
 
-/// Keeps the keys that move the focus elsewhere for the program. Call it once,
-/// after what binds those.
+/// Keeps the keys that move the focus elsewhere, or copy what's selected
+/// elsewhere, for the program. Call it once, after what binds those.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", Tab, Some(CONTEXT)),
         KeyBinding::new("shift-tab", BackTab, Some(CONTEXT)),
+        KeyBinding::new("ctrl-c", Interrupt, Some(CONTEXT)),
     ]);
 }
 
@@ -121,13 +123,20 @@ impl TerminalView {
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let page = i32::from(self.emulator.size().rows);
         if keys::is_paste(keystroke) {
             self.paste(cx);
         } else if keys::is_copy(keystroke) {
-            self.copy(cx);
+            // A press in the terminal clears what's selected elsewhere, so
+            // that's the newer of the two.
+            let elsewhere = TextSelection::selected_text(window, cx);
+            if elsewhere.is_empty() {
+                self.copy(cx);
+            } else {
+                cx.write_to_clipboard(ClipboardItem::new_string(elsewhere));
+            }
         } else if keystroke.modifiers.shift && keystroke.key == "pageup" {
             self.emulator.scroll(page);
         } else if keystroke.modifiers.shift && keystroke.key == "pagedown" {
@@ -227,8 +236,11 @@ impl TerminalView {
             MouseButton::Middle => return self.paste_item(cx.read_from_primary(), cx),
             _ => return,
         }
+        // Or the window would select what's elsewhere along with it.
+        cx.stop_propagation();
         let place = self.place(event.position);
-        if event.modifiers.shift {
+        // Without a selection to extend, Shift only keeps it from the program.
+        if event.modifiers.shift && self.emulator.selected_text().is_some() {
             self.emulator.extend_selection(place);
         } else {
             self.emulator.start_selection(place, event.click_count);
@@ -447,6 +459,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(|this, _: &BackTab, _, cx| {
                 this.type_in(b"\x1b[Z".to_vec(), cx);
             }))
+            .on_action(cx.listener(|this, _: &Interrupt, _, cx| {
+                this.type_in(b"\x03".to_vec(), cx);
+            }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_any_mouse_down(cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -658,6 +673,107 @@ impl Frame {
                 // Translucent, so the character below stays readable.
                 _ => fill(area, cursor_color.opacity(0.5)),
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::base::{SelectableText, TextSelectionLayer};
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext, black, white};
+
+    use super::*;
+
+    /// Text that can be selected, and a terminal below it.
+    struct Page(Entity<TerminalView>);
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = SelectableText::new("text", "elsewhere").in_paint_order();
+            div()
+                .size_full()
+                .child(TextSelectionLayer)
+                .child(div().h(px(100.)).child(text))
+                .child(div().h(px(200.)).child(self.0.clone()))
+        }
+    }
+
+    fn page(cx: &mut TestAppContext) -> (Entity<TerminalView>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+        });
+        let (page, cx) = cx.add_window_view(|_, cx| {
+            let appearance = Appearance {
+                palette: Palette::light(black(), white()),
+                font_family: "monospace".into(),
+            };
+            Page(cx.new(|cx| TerminalView::new(appearance, cx)))
+        });
+        let terminal = page.read_with(cx, |page, _| page.0.clone());
+        terminal.update(cx, |terminal, cx| {
+            terminal.feed(b"first line\r\nsecond line\r\n", cx);
+        });
+        cx.run_until_parked();
+        (terminal, cx)
+    }
+
+    fn drag(places: [Point<Pixels>; 2], modifiers: Modifiers, cx: &mut VisualTestContext) {
+        let [from, to] = places;
+        let button = MouseButton::Left;
+        cx.simulate_mouse_down(from, button, modifiers);
+        // In small steps, as the terminal only hears of those on it.
+        for step in 1..=20 {
+            let place = from + (to - from) * (step as f32 / 20.);
+            cx.simulate_mouse_move(place, button, modifiers);
+        }
+        cx.simulate_mouse_up(to, button, modifiers);
+    }
+
+    fn selected_elsewhere(cx: &mut VisualTestContext) -> String {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            TextSelection::selected_text(window, cx)
+        })
+    }
+
+    /// Where a row of the terminal starts.
+    fn row(terminal: &Entity<TerminalView>, index: f32, cx: &VisualTestContext) -> Point<Pixels> {
+        let area = terminal.read_with(cx, |terminal, _| terminal.area);
+        area.origin + point(px(1.), LINE_HEIGHT * (index + 0.5))
+    }
+
+    #[gpui_kit::test]
+    fn dragging_out_of_the_terminal_selects_nothing_elsewhere(cx: &mut TestAppContext) {
+        let (terminal, cx) = page(cx);
+        let from = row(&terminal, 1., cx) + point(px(40.), px(0.));
+        drag([from, point(px(1.), px(5.))], Modifiers::default(), cx);
+
+        assert_eq!(selected_elsewhere(cx), "");
+        let selected = terminal.read_with(cx, |terminal, _| terminal.emulator.selected_text());
+        assert!(selected.is_some_and(|text| text.ends_with("\nsecon")));
+    }
+
+    #[gpui_kit::test]
+    fn the_terminal_s_selection_replaces_the_one_elsewhere(cx: &mut TestAppContext) {
+        for modifiers in [Modifiers::default(), Modifiers::shift()] {
+            let (terminal, cx) = page(cx);
+            let text = [point(px(1.), px(5.)), point(px(300.), px(5.))];
+            drag(text, Modifiers::default(), cx);
+            assert_eq!(selected_elsewhere(cx), "elsewhere");
+
+            let from = row(&terminal, 0., cx);
+            drag([from, from + point(px(300.), px(0.))], modifiers, cx);
+            assert_eq!(selected_elsewhere(cx), "", "with {modifiers:?}");
+            let copy = if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-shift-c"
+            };
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            cx.simulate_keystrokes(copy);
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_deref(), Some("first line"), "with {modifiers:?}");
         }
     }
 }

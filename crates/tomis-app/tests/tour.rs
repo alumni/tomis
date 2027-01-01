@@ -1711,6 +1711,69 @@ fn containers() {
     tour.wait_for_label("Copy the full ID");
     tour.save("overview");
 
+    // A program in a terminal that says when it's interrupted.
+    let interrupted = tempfile::NamedTempFile::new().expect("a file");
+    let is_interrupted = || std::fs::read(interrupted.path()).is_ok_and(|text| text == b"yes\n");
+    let command = format!(
+        "sh -c 'trap \"echo yes > {}; exit\" INT; while :; do sleep 0.1; done'",
+        interrupted.path().display()
+    );
+    tour.click("toggle-panel");
+    tour.wait_for("the terminal", |window, _| {
+        window.try_find("terminal").is_some()
+    });
+    tour.pause();
+    tour.update(|window, cx| {
+        window.input(&command, cx);
+        window.press("enter", cx);
+    });
+    tour.pause();
+
+    // The facts can be selected: the ID is just before its button.
+    let (from, to) = tour.update(|window, cx| {
+        let button = window.find("copy-id").bounds();
+        let to = gpui_kit::point(button.left() - px(2.), button.center().y);
+        let from = to - gpui_kit::point(px(60.), px(0.));
+        window.pointer_down(from, MouseButton::Left, cx);
+        (from, to)
+    });
+    for place in [from + gpui_kit::point(px(5.), px(0.)), to] {
+        tour.update(|window, cx| window.pointer_move(place, Some(MouseButton::Left), cx));
+        tour.step();
+    }
+    tour.update(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
+    tour.pause();
+    let selected =
+        tour.update(|window, cx| gpui_kit::base::TextSelection::selected_text(window, cx));
+    assert!(
+        selected.len() > 3,
+        "some of the ID is selected: {selected:?}"
+    );
+    // The terminal still has the focus, and its key copies it.
+    let copy = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-shift-c"
+    };
+    tour.update(|window, cx| window.press(copy, cx));
+    tour.pause();
+    let copied = tour.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_ref(), Some(&selected));
+    assert!(!is_interrupted(), "the program isn't interrupted");
+    tour.save("selected");
+
+    // Ctrl+C interrupts the program, whatever is selected.
+    tour.update(|window, cx| window.press("ctrl-c", cx));
+    tour.wait_for("the interrupt", |_, _| is_interrupted());
+    // A click in the terminal clears what's selected elsewhere.
+    tour.update(|window, cx| window.click("terminal", cx));
+    tour.step();
+    let selected =
+        tour.update(|window, cx| gpui_kit::base::TextSelection::selected_text(window, cx));
+    assert_eq!(selected, "");
+    tour.update(|window, cx| window.press("ctrl-`", cx));
+    tour.pause();
+
     tour.click_label("Logs");
     tour.pause();
     tour.save("logs");

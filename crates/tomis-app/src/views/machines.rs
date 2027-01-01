@@ -17,6 +17,7 @@ use gpui_kit::{
 use tomis_engine::machine::{Machine, MachineAction, MachineDraft, MachineField, MachineState};
 
 use super::actions::{self, Action};
+use super::facts::Facts as _;
 use super::list::{List, Row, Selected, tool};
 use super::output::OutputView;
 use super::projects::close_button;
@@ -224,10 +225,10 @@ impl MachinesView {
             None => facts::notice("It isn't there yet, or not any more.", cx),
             Some(machine) => {
                 let list = DescriptionList::horizontal()
-                    .item("CPUs", machine.cpus.to_string(), 1)
-                    .item("Memory", format::gibibytes(machine.memory), 1)
-                    .item("Disk", format::gibibytes(machine.disk), 1)
-                    .item("Runs on", facts::or_dash(&machine.provider), 1);
+                    .fact("CPUs", machine.cpus.to_string(), 1)
+                    .fact("Memory", format::gibibytes(machine.memory), 1)
+                    .fact("Disk", format::gibibytes(machine.disk), 1)
+                    .fact("Runs on", facts::or_dash(&machine.provider), 1);
                 facts::page(list, Vec::new(), None, cx)
             }
         };

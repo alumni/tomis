@@ -819,11 +819,12 @@ impl<R: Resource> ResourcePanel<R> {
         // Long, so it gets a line of its own.
         for (label, value) in &details.facts {
             let span = if value.len() > 40 { 2 } else { 1 };
+            let shown = facts::text(*label, value.clone());
             let shown = match R::COPIED_FACT {
                 Some((fact, tip)) if fact == *label => {
-                    facts::copied("copy-fact", value.clone(), value.clone(), tip)
+                    facts::copied("copy-fact", shown, value.clone(), tip)
                 }
-                _ => value.clone().into_any_element(),
+                _ => shown,
             };
             list = list.item(*label, shown, span);
         }

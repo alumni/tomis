@@ -1,5 +1,6 @@
 //! Shows what's known about something.
 
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -21,6 +22,24 @@ pub fn or_dash(text: &str) -> SharedString {
         "–".into()
     } else {
         text.to_owned().into()
+    }
+}
+
+/// Text that can be selected.
+pub fn text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> AnyElement {
+    SelectableText::new(id, text)
+        .in_paint_order()
+        .into_any_element()
+}
+
+pub trait Facts {
+    /// A fact whose value can be selected.
+    fn fact(self, label: &'static str, value: impl Into<SharedString>, span: usize) -> Self;
+}
+
+impl Facts for DescriptionList {
+    fn fact(self, label: &'static str, value: impl Into<SharedString>, span: usize) -> Self {
+        self.item(label, text(label, value), span)
     }
 }
 
@@ -81,13 +100,15 @@ fn section(
         .gap_1()
         .child(div().font_semibold().child(title))
         .children(rows.into_iter().enumerate().map(|(index, (name, value))| {
+            // The name, its value and its button each need an ID.
+            let id = |part: usize| (title, index * 3 + part);
+            let shown = name.selectable(id(0), cx);
             if copy {
-                let id = (title, index);
-                return copied(id, name.render(cx), name.text(), "Copy the name");
+                return copied(id(2), shown, name.text(), "Copy the name");
             }
             // A list of names alone gets the full width.
             if value.is_empty() {
-                return div().child(name.render(cx)).into_any_element();
+                return div().child(shown).into_any_element();
             }
             h_flex()
                 .items_start()
@@ -97,9 +118,9 @@ fn section(
                         .flex_none()
                         .w(px(240.))
                         .text_color(cx.theme().muted_foreground)
-                        .child(name.text()),
+                        .child(text(id(0), name.text())),
                 )
-                .child(div().flex_1().min_w_0().child(value))
+                .child(div().flex_1().min_w_0().child(text(id(1), value)))
                 .into_any_element()
         }))
 }
