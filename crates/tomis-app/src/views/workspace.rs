@@ -47,9 +47,6 @@ const PANEL_HEIGHTS: (Pixels, Pixels) = (px(120.), px(4000.));
 /// between them and the least width.
 const LIST_FROM: Pixels = px(144.);
 
-/// Dragged to less than this, the icons get small as well.
-const NORMAL_ICONS_FROM: Pixels = px(42.);
-
 /// How wide the sidebar is with nothing but small icons.
 const SMALL_ICONS_WIDTH: Pixels = px(40.);
 
@@ -638,25 +635,15 @@ impl Workspace {
                     // An icon brings back what there was before, not what the
                     // drag only passed on its way.
                     let before = *drag.drag(cx);
-                    if width < LIST_FROM {
-                        this.settings.sidebar = SidebarSettings {
-                            collapsed: true,
-                            icon_size: if width < NORMAL_ICONS_FROM {
-                                IconSize::Small
-                            } else {
-                                IconSize::Normal
-                            },
-                        };
-                        this.sidebar_state = before.state_before;
+                    let is_collapsed = width < LIST_FROM;
+                    this.settings.sidebar.collapsed = is_collapsed;
+                    this.sidebar_state = if is_collapsed {
+                        before.state_before
                     } else {
-                        this.settings.sidebar = SidebarSettings {
-                            collapsed: false,
-                            ..before.settings_before
-                        };
-                        this.sidebar_state = SidebarState {
+                        SidebarState {
                             width: f32::from(width.round().clamp(least, most)) as u16,
-                        };
-                    }
+                        }
+                    };
                     cx.notify();
                 }),
             )

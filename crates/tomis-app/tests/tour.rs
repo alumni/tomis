@@ -1291,12 +1291,13 @@ fn settings() {
     tour.pause();
     let normal = sidebar_width(&mut tour);
     assert!(saved().contains("\"collapsed\": true"), "{}", saved());
-    drag_sidebar(&mut tour, &[-20.]);
+    pick_icon_size(&mut tour, 400., "Small icons");
     let small = sidebar_width(&mut tour);
     assert!(small < normal);
+    tour.save("sidebar-small-icons");
     assert!(saved().contains("\"icon_size\": \"small\""), "{}", saved());
 
-    // On its way out the icons are normal for a moment, which doesn't count.
+    // The icons stay small, wherever the edge goes.
     drag_sidebar(&mut tour, &[20., 300.]);
     let wide = sidebar_width(&mut tour);
     assert!(wide > usual);
@@ -1459,23 +1460,21 @@ fn sidebar(tour: &mut Tour) {
     let wide = width(tour);
     assert!(wide > least && wide < widest);
 
-    // Near the window's edge only the icons are left, and then they get small.
+    // Near the window's edge only the icons are left, which keep their size.
     drag(tour, &[-200.]);
     let narrow = width(tour);
     assert!(narrow < least / 2.);
     tour.save("sidebar-icons");
-    drag(tour, &[-20.]);
-    let small = width(tour);
-    assert!(small < narrow);
-    tour.save("sidebar-small-icons");
+    drag(tour, &[-40.]);
+    assert_eq!(width(tour), narrow);
     // The section's icon brings back what there was.
-    for expected in [wide, small] {
+    for expected in [wide, narrow] {
         tour.click_label("Containers");
         tour.pause();
         assert_eq!(width(tour), expected);
     }
     // So does a double click on the edge, but not a single one.
-    for expected in [wide, small] {
+    for expected in [wide, narrow] {
         tour.click("resize-sidebar");
         tour.pause();
         assert_ne!(width(tour), expected);
@@ -1484,8 +1483,6 @@ fn sidebar(tour: &mut Tour) {
         assert_eq!(width(tour), expected);
     }
     // The same way back.
-    drag(tour, &[20.]);
-    assert_eq!(width(tour), narrow);
     drag(tour, &[130.]);
     assert_eq!(width(tour), least);
     // It can change its mind.
