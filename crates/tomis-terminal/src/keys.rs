@@ -1,7 +1,7 @@
 //! Turns key presses into the bytes a terminal program expects (xterm style).
 
 use alacritty_terminal::term::TermMode;
-use gpui_kit::{Keystroke, Modifiers};
+use gpui_kit::{Keystroke, Modifiers, MouseButton};
 
 /// The input for a key press, or `None` when it isn't meant for the terminal.
 pub fn encode(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
@@ -63,15 +63,7 @@ pub fn encode_wheel(lines: i32, row: usize, column: usize, mode: TermMode) -> Op
     let count = lines.unsigned_abs() as usize;
     if mode.intersects(TermMode::MOUSE_MODE) {
         let button = if lines > 0 { 64 } else { 65 };
-        let (row, column) = (row + 1, column + 1);
-        let event = if mode.contains(TermMode::SGR_MOUSE) {
-            format!("\x1b[<{button};{column};{row}M").into_bytes()
-        } else {
-            // The old form has a byte for each number and ends at 223.
-            let byte = |number: usize| u8::try_from(number + 32).unwrap_or(u8::MAX);
-            vec![0x1b, b'[', b'M', button + 32, byte(column), byte(row)]
-        };
-        Some(event.repeat(count))
+        Some(report(button, false, row, column, mode).repeat(count))
     } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
         let arrow: &[u8] = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
             (true, true) => b"\x1bOA",
@@ -83,6 +75,98 @@ pub fn encode_wheel(lines: i32, row: usize, column: usize, mode: TermMode) -> Op
     } else {
         None
     }
+}
+
+/// What the pointer did, for a program that asked to be told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pointer {
+    Pressed(MouseButton),
+    Released(MouseButton),
+    /// With the button that's held down, if any.
+    Moved(Option<MouseButton>),
+}
+
+/// Whether the program wants to hear of this. It only counts buttons it can
+/// tell apart, and not every program follows the pointer.
+pub fn wants_pointer(pointer: Pointer, mode: TermMode) -> bool {
+    match pointer {
+        Pointer::Pressed(button) | Pointer::Released(button) => {
+            mode.intersects(TermMode::MOUSE_MODE) && button_number(button).is_some()
+        }
+        Pointer::Moved(Some(button)) => {
+            mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
+                && button_number(button).is_some()
+        }
+        Pointer::Moved(None) => mode.contains(TermMode::MOUSE_MOTION),
+    }
+}
+
+/// Tells a program what the pointer did, and where. Ask [`wants_pointer`]
+/// first.
+pub fn encode_pointer(
+    pointer: Pointer,
+    modifiers: &Modifiers,
+    row: usize,
+    column: usize,
+    mode: TermMode,
+) -> Vec<u8> {
+    // The number that stands for no button.
+    const NONE: u8 = 3;
+    let number = |button| button_number(button).unwrap_or(NONE);
+    let (button, released) = match pointer {
+        Pointer::Pressed(button) => (number(button), false),
+        Pointer::Released(button) => (number(button), true),
+        Pointer::Moved(button) => (button.map_or(NONE, number) + 32, false),
+    };
+    let held = [
+        (modifiers.shift, 4),
+        (modifiers.alt, 8),
+        (modifiers.control, 16),
+    ];
+    let held: u8 = held
+        .iter()
+        .filter(|(held, _)| *held)
+        .map(|(_, bit)| bit)
+        .sum();
+    // Only the new form says which button was let go.
+    let button = if released && !mode.contains(TermMode::SGR_MOUSE) {
+        NONE
+    } else {
+        button
+    };
+    report(button + held, released, row, column, mode)
+}
+
+fn button_number(button: MouseButton) -> Option<u8> {
+    match button {
+        MouseButton::Left => Some(0),
+        MouseButton::Middle => Some(1),
+        MouseButton::Right => Some(2),
+        _ => None,
+    }
+}
+
+/// A mouse report in the form the program asked for. The place is counted from
+/// zero.
+fn report(button: u8, released: bool, row: usize, column: usize, mode: TermMode) -> Vec<u8> {
+    let (row, column) = (row + 1, column + 1);
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let end = if released { 'm' } else { 'M' };
+        return format!("\x1b[<{button};{column};{row}{end}").into_bytes();
+    }
+    let mut report = vec![0x1b, b'[', b'M', button + 32];
+    for number in [column, row] {
+        if mode.contains(TermMode::UTF8_MOUSE) {
+            // As a character, which has room for 2015.
+            let number = u32::try_from(number + 32).unwrap_or(u32::MAX).min(0x7ff);
+            let character = char::from_u32(number).unwrap_or(' ');
+            report.extend(character.encode_utf8(&mut [0; 4]).as_bytes());
+        } else {
+            // The old form has a byte for each number and ends at 223.
+            report.push(u8::try_from(number + 32).unwrap_or(u8::MAX));
+        }
+    }
+    report
 }
 
 /// Wraps pasted text when the program asked to tell it apart from typing.
@@ -266,6 +350,54 @@ mod tests {
             Some(b"\x1b[<65;10;5M".to_vec())
         );
         assert_eq!(wheel(1, mouse), Some(b"\x1b[M`*%".to_vec()));
+    }
+
+    #[test]
+    fn programs_hear_of_the_pointer_only_as_far_as_they_asked() {
+        let (left, back) = (
+            MouseButton::Left,
+            MouseButton::Navigate(gpui_kit::NavigationDirection::Back),
+        );
+        let clicks = TermMode::MOUSE_REPORT_CLICK;
+        assert!(!wants_pointer(Pointer::Pressed(left), TermMode::empty()));
+        assert!(wants_pointer(Pointer::Pressed(left), clicks));
+        assert!(wants_pointer(Pointer::Released(left), clicks));
+        assert!(!wants_pointer(Pointer::Pressed(back), clicks));
+        assert!(!wants_pointer(Pointer::Moved(Some(left)), clicks));
+        assert!(wants_pointer(
+            Pointer::Moved(Some(left)),
+            TermMode::MOUSE_DRAG
+        ));
+        assert!(!wants_pointer(Pointer::Moved(None), TermMode::MOUSE_DRAG));
+        assert!(wants_pointer(Pointer::Moved(None), TermMode::MOUSE_MOTION));
+    }
+
+    #[test]
+    fn the_pointer_is_reported_in_the_form_that_was_asked_for() {
+        let plain = Modifiers::default();
+        let at =
+            |pointer, modifiers: &Modifiers, mode| encode_pointer(pointer, modifiers, 4, 9, mode);
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        let new = TermMode::SGR_MOUSE;
+        assert_eq!(at(Pointer::Pressed(left), &plain, new), b"\x1b[<0;10;5M");
+        assert_eq!(at(Pointer::Released(right), &plain, new), b"\x1b[<2;10;5m");
+        assert_eq!(
+            at(Pointer::Moved(Some(left)), &plain, new),
+            b"\x1b[<32;10;5M"
+        );
+        assert_eq!(at(Pointer::Moved(None), &plain, new), b"\x1b[<35;10;5M");
+        let control = Modifiers::control();
+        assert_eq!(
+            at(Pointer::Pressed(MouseButton::Middle), &control, new),
+            b"\x1b[<17;10;5M"
+        );
+        let old = TermMode::empty();
+        assert_eq!(at(Pointer::Pressed(right), &plain, old), b"\x1b[M\"*%");
+        assert_eq!(at(Pointer::Released(right), &plain, old), b"\x1b[M#*%");
+        // Too far for a byte, but not for a character.
+        let far = |mode| encode_pointer(Pointer::Pressed(left), &plain, 0, 299, mode);
+        assert_eq!(far(old), b"\x1b[M \xff!");
+        assert_eq!(far(TermMode::UTF8_MOUSE), "\x1b[M \u{14c}!".as_bytes());
     }
 
     #[test]

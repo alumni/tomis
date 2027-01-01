@@ -719,6 +719,30 @@ fn terminal_panel() {
         std::fs::read(typed.path()).is_ok_and(|text| text == b"a\tb\n")
     });
 
+    // A program that asks for the mouse is told where it's pressed and let go.
+    let clicked = tempfile::NamedTempFile::new().expect("a file");
+    let command = format!(
+        "printf '\\033[?1000h\\033[?1006h'; cat > '{}'; printf '\\033[?1000l'",
+        clicked.path().display()
+    );
+    tour.update(|window, cx| {
+        window.input(&command, cx);
+        window.press("enter", cx);
+    });
+    tour.pause();
+    tour.update(|window, cx| {
+        let area = window.find("terminal").bounds();
+        let place = area.origin + gpui_kit::point(px(40.), px(30.));
+        window.pointer_down(place, MouseButton::Left, cx);
+        window.pointer_up(place, MouseButton::Left, cx);
+        window.press("enter", cx);
+        window.press("ctrl-d", cx);
+    });
+    tour.wait_for("what was clicked", |_, _| {
+        std::fs::read(clicked.path()).is_ok_and(|text| text == b"\x1b[<0;5;2M\x1b[<0;5;2m\n")
+    });
+    tour.pause();
+
     // The key hides it and brings back what was in it.
     tour.update(|window, cx| window.press("ctrl-`", cx));
     tour.wait_for("the panel to hide", |window, _| !is_open(window));

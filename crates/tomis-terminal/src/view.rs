@@ -7,14 +7,14 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontStyle,
-    FontWeight, Hsla, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString, Size,
-    StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle, Window, actions, canvas, div,
-    fill, font, outline, point, px, size,
+    FontWeight, Hsla, KeyBinding, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString,
+    Size, StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle, Window, actions, canvas,
+    div, fill, font, outline, point, px, size,
 };
 
 use crate::emulator::{Emulator, GridSize, Place};
-use crate::keys;
+use crate::keys::{self, Pointer};
 use crate::palette::Palette;
 
 actions!(terminal, [Tab, BackTab]);
@@ -57,6 +57,11 @@ pub struct TerminalView {
     area: Bounds<Pixels>,
     cell: Size<Pixels>,
     selecting: bool,
+    /// The button whose press the program was told of, so it hears of the
+    /// release as well.
+    reported: Option<MouseButton>,
+    /// The row and column the program last heard of.
+    reported_at: Option<(usize, usize)>,
     /// Turns of the wheel that don't make a whole line yet.
     turned: Pixels,
     frame_timeout: Option<Task<()>>,
@@ -73,6 +78,8 @@ impl TerminalView {
             area: Bounds::default(),
             cell: size(px(8.), LINE_HEIGHT),
             selecting: false,
+            reported: None,
+            reported_at: None,
             turned: px(0.),
             frame_timeout: None,
         }
@@ -169,6 +176,35 @@ impl TerminalView {
         }
     }
 
+    /// Tells the program what the pointer did, if it asked for that. Shift
+    /// keeps the mouse for selecting, as in other terminals.
+    fn report(
+        &mut self,
+        pointer: Pointer,
+        position: Point<Pixels>,
+        modifiers: &Modifiers,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mode = self.emulator.mode();
+        if modifiers.shift || !keys::wants_pointer(pointer, mode) {
+            return false;
+        }
+        let place = self.place(position);
+        let size = self.emulator.size();
+        let row = place.row.min(usize::from(size.rows) - 1);
+        let column = place.column.min(usize::from(size.columns) - 1);
+        let is_move = matches!(pointer, Pointer::Moved(_));
+        // Moving within a character is nothing new.
+        if !is_move || self.reported_at != Some((row, column)) {
+            self.reported_at = Some((row, column));
+            self.send(
+                keys::encode_pointer(pointer, modifiers, row, column, mode),
+                cx,
+            );
+        }
+        true
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -176,6 +212,21 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        let pressed = Pointer::Pressed(event.button);
+        if self.report(pressed, event.position, &event.modifiers, cx) {
+            self.reported = Some(event.button);
+            self.emulator.clear_selection();
+            cx.notify();
+            // The menu isn't for a click that's the program's.
+            cx.stop_propagation();
+            return;
+        }
+        match event.button {
+            MouseButton::Left => {}
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            MouseButton::Middle => return self.paste_item(cx.read_from_primary(), cx),
+            _ => return,
+        }
         let place = self.place(event.position);
         if event.modifiers.shift {
             self.emulator.extend_selection(place);
@@ -187,7 +238,21 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(button) = self.reported
+            && event.pressed_button != Some(button)
+        {
+            // The button was let go outside the window.
+            self.reported = None;
+            self.report(
+                Pointer::Released(button),
+                event.position,
+                &event.modifiers,
+                cx,
+            );
+        }
         if !self.selecting {
+            let moved = Pointer::Moved(self.reported);
+            self.report(moved, event.position, &event.modifiers, cx);
             return;
         }
         if event.pressed_button != Some(MouseButton::Left) {
@@ -205,8 +270,23 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.selecting) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.reported == Some(event.button) {
+            self.reported = None;
+            // Shift may be down by now, but the press was the program's.
+            let modifiers = Modifiers {
+                shift: false,
+                ..event.modifiers
+            };
+            self.report(
+                Pointer::Released(event.button),
+                event.position,
+                &modifiers,
+                cx,
+            );
+            return;
+        }
+        if event.button != MouseButton::Left || !std::mem::take(&mut self.selecting) {
             return;
         }
         match self.emulator.selected_text() {
@@ -368,19 +448,17 @@ impl Render for TerminalView {
                 this.type_in(b"\x1b[Z".to_vec(), cx);
             }))
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_any_mouse_down(cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_scroll(cx.listener(Self::on_scroll))
-            .map(|terminal| {
-                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                let terminal = terminal.on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(|this, _, _, cx| this.paste_item(cx.read_from_primary(), cx)),
-                );
+            .map(|mut terminal| {
+                for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+                    terminal = terminal
+                        .on_mouse_up(button, cx.listener(Self::on_mouse_up))
+                        .on_mouse_up_out(button, cx.listener(Self::on_mouse_up));
+                }
                 terminal
             })
+            .on_scroll(cx.listener(Self::on_scroll))
             .size_full()
             .overflow_hidden()
             .p(PADDING)
