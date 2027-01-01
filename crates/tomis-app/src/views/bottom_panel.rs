@@ -20,8 +20,36 @@ pub struct Hide;
 struct Tab {
     shell: Entity<LocalShell>,
     /// The folder it started in.
-    label: SharedString,
-    _ended: Subscription,
+    folder: SharedString,
+    /// What the program in it calls it. Shells say where they are.
+    title: Option<SharedString>,
+    _subscriptions: [Subscription; 2],
+}
+
+/// More of a title than this is cut off.
+const LONGEST_TITLE: usize = 40;
+
+impl Tab {
+    fn label(&self) -> SharedString {
+        let Some(title) = &self.title else {
+            return self.folder.clone();
+        };
+        let length = title.chars().count();
+        if length <= LONGEST_TITLE {
+            return title.clone();
+        }
+        // The end, because that's where a path says the most.
+        let end: String = title.chars().skip(length - LONGEST_TITLE + 1).collect();
+        format!("…{end}").into()
+    }
+
+    /// For those who can't see that it's a terminal.
+    fn description(&self) -> String {
+        match &self.title {
+            Some(title) => format!("Terminal: {title}"),
+            None => format!("Terminal in {}", self.folder),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -72,10 +100,24 @@ impl BottomPanel {
                 this.close(index, window, cx);
             }
         });
+        let terminal = shell.read(cx).terminal().clone();
+        let shown = shell.downgrade();
+        // It changes with all that's printed, and the title hardly ever does.
+        let renamed = cx.observe(&terminal, move |this, terminal, cx| {
+            let title = terminal.read(cx).emulator().title();
+            let title = title.map(|title| SharedString::from(title.to_owned()));
+            let mut tabs = this.tabs.iter_mut();
+            let tab = tabs.find(|tab| tab.shell.downgrade() == shown);
+            if let Some(tab) = tab.filter(|tab| tab.title != title) {
+                tab.title = title;
+                cx.notify();
+            }
+        });
         self.tabs.push(Tab {
             shell,
-            label: label(folder.as_deref()),
-            _ended: ended,
+            folder: label(folder.as_deref()),
+            title: None,
+            _subscriptions: [ended, renamed],
         });
         self.active = self.tabs.len() - 1;
         self.focus(window, cx);
@@ -125,7 +167,7 @@ impl BottomPanel {
             let close = Button::new(("close-terminal", index))
                 .icon(IconName::X)
                 .tooltip("Close")
-                .accessibility_label(format!("Close the terminal in {}", tab.label))
+                .accessibility_label(format!("Close: {}", tab.description()))
                 .ghost()
                 .xsmall()
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -133,8 +175,8 @@ impl BottomPanel {
                     this.close(index, window, cx);
                 }));
             TabItem::new()
-                .label(tab.label.clone())
-                .aria_label(format!("Terminal in {}", tab.label))
+                .label(tab.label())
+                .aria_label(tab.description())
                 .suffix(close)
         });
         let buttons = h_flex()

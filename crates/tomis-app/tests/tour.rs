@@ -468,6 +468,12 @@ exec sleep 600
 ";
 
 fn main() {
+    // A plain shell for the terminals, which leaves their titles alone. Nothing
+    // else runs yet that could read the variable meanwhile.
+    #[cfg(unix)]
+    unsafe {
+        std::env::set_var("SHELL", "/bin/sh");
+    }
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["without-engine"] => without_engine(),
@@ -718,6 +724,19 @@ fn terminal_panel() {
     tour.wait_for("what was typed", |_, _| {
         std::fs::read(typed.path()).is_ok_and(|text| text == b"a\tb\n")
     });
+
+    // The tab takes the name that a program gives the terminal.
+    tour.update(|window, cx| {
+        window.input("printf '\\033]0;named by the tour\\007'", cx);
+        window.press("enter", cx);
+    });
+    tour.wait_for_label("Terminal: named by the tour");
+    tour.save("panel-title");
+    tour.update(|window, cx| {
+        window.input("printf '\\033]0;\\007'", cx);
+        window.press("enter", cx);
+    });
+    tour.wait_for_label(&at_home);
 
     // A program that asks for the mouse is told where it's pressed and let go.
     let clicked = tempfile::NamedTempFile::new().expect("a file");

@@ -76,6 +76,8 @@ pub struct Emulator {
     parser: Processor,
     events: EventQueue,
     size: GridSize,
+    /// What the program calls the terminal, if it has said.
+    title: Option<String>,
 }
 
 impl Default for Emulator {
@@ -98,6 +100,7 @@ impl Emulator {
             parser: Processor::new(),
             events,
             size,
+            title: None,
         }
     }
 
@@ -136,6 +139,8 @@ impl Emulator {
                     };
                     replies.extend(format(size).into_bytes());
                 }
+                Event::Title(title) => self.title = Some(title).filter(|title| !title.is_empty()),
+                Event::ResetTitle => self.title = None,
                 _ => {}
             }
         }
@@ -150,6 +155,11 @@ impl Emulator {
         self.size = size;
         self.term.resize(size);
         true
+    }
+
+    /// The name the program gave the terminal. Shells put the folder there.
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     pub fn size(&self) -> GridSize {
@@ -243,6 +253,18 @@ impl Emulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_program_names_the_terminal() {
+        let mut emulator = Emulator::default();
+        assert_eq!(emulator.title(), None);
+        assert!(emulator.feed(b"\x1b]0;~/shop\x07").is_empty());
+        assert_eq!(emulator.title(), Some("~/shop"));
+        assert!(emulator.feed(b"\x1b]2;vim\x1b\\").is_empty());
+        assert_eq!(emulator.title(), Some("vim"));
+        assert!(emulator.feed(b"\x1b]2;\x07").is_empty());
+        assert_eq!(emulator.title(), None);
+    }
 
     #[test]
     fn output_is_laid_out_on_the_grid() {

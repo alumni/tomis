@@ -8,6 +8,7 @@ line, because GitHub would show the line breaks.
 - A panel at the bottom of the window has terminals on this computer, in tabs. A button in the status bar and Ctrl+` show and hide it. A project can open one in its folder, and new ones start there while a project is selected.
 - Tab and Shift+Tab in a terminal go to the program in it, such as a shell that completes names. They moved to the next button before.
 - Programs in a terminal that use the mouse, such as editors and file managers, get its clicks and movements. Holding Shift selects text as before.
+- A terminal's tab shows the title that the program in it sets, which for most shells is the folder they're in. Until there is one, it shows the folder the terminal started in.
 
 ## 0.4.0 - 2027-01-01
 
