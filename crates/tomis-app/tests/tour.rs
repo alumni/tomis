@@ -795,6 +795,30 @@ fn terminal_panel() {
     tour.pause();
     assert_eq!(saved_height(), Some(320));
 
+    // The corner where it meets the sidebar resizes both.
+    let width = sidebar_width(&mut tour);
+    let corner = tour.update(|window, cx| {
+        let corner = window.find("resize-both").bounds().center();
+        window.pointer_down(corner, MouseButton::Left, cx);
+        corner
+    });
+    for (right, up) in [(5., 5.), (40., 30.)] {
+        to = corner + gpui_kit::point(px(right), px(-up));
+        tour.update(|window, cx| window.pointer_move(to, Some(MouseButton::Left), cx));
+        tour.step();
+    }
+    tour.update(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
+    tour.pause();
+    tour.save("panel-corner");
+    assert_eq!(saved_height(), Some(350));
+    let wider = sidebar_width(&mut tour) - width;
+    assert!((wider - px(40.)).abs() <= px(2.), "{wider:?}");
+    tour.update(|window, _| {
+        let panel = window.find("bottom-panel").bounds();
+        let corner = window.find("resize-both").bounds().center();
+        assert_eq!(corner.y, panel.top(), "the corner follows");
+    });
+
     // The key hides it and brings back what was in it.
     tour.update(|window, cx| window.press("ctrl-`", cx));
     tour.wait_for("the panel to hide", |window, _| !is_open(window));
@@ -865,7 +889,7 @@ fn terminal_panel() {
     tour.click("toggle-panel");
     tour.wait_for_label(&at_home);
     let height = tour.update(|window, _| window.find("bottom-panel").bounds().size.height);
-    assert_eq!(height, px(320.));
+    assert_eq!(height, px(350.));
 }
 
 /// Looks at everything there is about a project with several services, and

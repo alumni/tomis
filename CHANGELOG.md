@@ -6,6 +6,7 @@
 - A click on an icon in the sidebar shows its list, and another click hides it. The button for that in the status bar is gone.
 - Each row of a list has the name and, below it, what's most worth knowing. A menu above the list sorts it.
 - The `icon_size` setting also applies while the sidebar is expanded. A right click on the sidebar's icons changes it, and dragging the sidebar's edge no longer does.
+- The corner where the sidebar meets the panel with the terminals can be dragged, which resizes both.
 - The version is in the title bar, next to the name, instead of in the status bar.
 - If there's a newer version, the status bar says so next to the icon that opens its page.
 

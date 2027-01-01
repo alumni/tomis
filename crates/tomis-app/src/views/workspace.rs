@@ -5,7 +5,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::resizable::{HandleEdge, resizable_panel, resize_handle, v_resizable};
+use gpui_kit::component::resizable::{
+    HandleEdge, ResizableState, resizable_panel, resize_handle, v_resizable,
+};
 use gpui_kit::component::sidebar::{
     COLLAPSED_WIDTH, Sidebar, SidebarItem as _, SidebarMenu, SidebarMenuItem,
 };
@@ -16,7 +18,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Axis, Context, DragMoveEvent, Empty, Entity, Pixels, Render,
+    Anchor, AnyElement, App, Axis, Context, DragMoveEvent, Empty, Entity, Pixels, Point, Render,
     SharedString, Subscription, TestSupportExt as _, Window, div, img, px, relative,
 };
 use tomis_engine::resources::{Image, Network, Volume};
@@ -50,11 +52,16 @@ const LIST_FROM: Pixels = px(144.);
 /// How wide the sidebar is with nothing but small icons.
 const SMALL_ICONS_WIDTH: Pixels = px(40.);
 
+/// How far the corner between the sidebar and the panel reaches each way.
+const CORNER_REACH: Pixels = px(7.);
+
 /// What's dragged to resize the sidebar. There's nothing to see.
 #[derive(Clone, Copy)]
 struct SidebarEdge {
     was_collapsed: bool,
     state_before: SidebarState,
+    /// Whether it's the corner, which resizes the panel as well.
+    with_panel: bool,
 }
 
 impl Render for SidebarEdge {
@@ -130,7 +137,9 @@ pub struct Workspace {
     panel: Entity<BottomPanel>,
     /// Hiding it keeps what's in it.
     is_panel_open: bool,
-    _subscriptions: [Subscription; 6],
+    /// How the height is shared between the details and the panel.
+    heights: Entity<ResizableState>,
+    _subscriptions: [Subscription; 7],
 }
 
 impl Workspace {
@@ -157,7 +166,9 @@ impl Workspace {
         let state_file = settings_file.state_file();
         let state = state_file.load();
         let panel = cx.new(|_| BottomPanel::default());
+        let heights = cx.new(|_| ResizableState::default());
         let subscriptions = [
+            cx.observe(&heights, |_, _, cx| cx.notify()),
             cx.subscribe(&panel, |this, _, _: &Hide, cx| {
                 this.is_panel_open = false;
                 cx.notify();
@@ -221,6 +232,7 @@ impl Workspace {
             machines: cx.new(|cx| MachinesView::new(store.clone(), window, cx)),
             panel,
             is_panel_open: false,
+            heights,
             store,
             updates,
             _subscriptions: subscriptions,
@@ -470,8 +482,72 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)))
     }
 
+    /// How high the panel really is, which depends on the window too.
+    fn panel_height(&self, cx: &App) -> Option<Pixels> {
+        let height = self.heights.read(cx).sizes().get(1).copied();
+        height.filter(|_| self.is_panel_open)
+    }
+
+    /// Starts dragging the sidebar's edge, or the corner.
+    fn start_resizing(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&SidebarEdge, &Point<Pixels>, &mut Window, &mut App) -> Entity<SidebarEdge> + use<>
+    {
+        let workspace = cx.weak_entity();
+        move |edge, _, window, cx| {
+            let edge = cx.new(|_| *edge);
+            let workspace = workspace.clone();
+            // It's let go of when the drag ends, wherever that is.
+            cx.observe_release_in(&edge, window, move |edge, window, cx| {
+                let edge = *edge;
+                let _ = workspace.update(cx, |this, cx| this.finish_resizing(edge, window, cx));
+            })
+            .detach();
+            edge
+        }
+    }
+
+    /// The corner where the sidebar's edge meets the panel's, which resizes
+    /// both. There's nothing to see.
+    fn corner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let height = self.panel_height(cx)?;
+        let edge = SidebarEdge {
+            with_panel: true,
+            ..self.sidebar_edge()
+        };
+        let start = self.start_resizing(cx);
+        Some(
+            div()
+                .id("resize-both")
+                .test_support()
+                .absolute()
+                // The sidebar's edge is on its side of the border.
+                .left(-CORNER_REACH - px(2.))
+                .bottom(height - CORNER_REACH)
+                .size(CORNER_REACH * 2.)
+                .cursor_nesw_resize()
+                .on_drag(edge, move |edge, at, window, cx| {
+                    start(edge, &at, window, cx)
+                }),
+        )
+    }
+
+    fn sidebar_edge(&self) -> SidebarEdge {
+        SidebarEdge {
+            was_collapsed: self.settings.sidebar.collapsed,
+            state_before: self.sidebar_state,
+            with_panel: false,
+        }
+    }
+
     /// Saves what dragging the edge has changed.
     fn finish_resizing(&mut self, edge: SidebarEdge, window: &mut Window, cx: &mut Context<Self>) {
+        if edge.with_panel
+            && let Some(height) = self.panel_height(cx)
+        {
+            self.panel_resized(height);
+        }
         if self.settings.sidebar.collapsed != edge.was_collapsed {
             self.save_settings(window, cx);
         }
@@ -562,12 +638,8 @@ impl Workspace {
                 },
             )))
             .footer(footer);
-        let edge = SidebarEdge {
-            was_collapsed: settings.collapsed,
-            state_before: self.sidebar_state,
-        };
-        let workspace = cx.weak_entity();
-        let menu_workspace = workspace.clone();
+        let edge = self.sidebar_edge();
+        let menu_workspace = cx.weak_entity();
         div()
             .flex()
             .flex_none()
@@ -616,22 +688,13 @@ impl Workspace {
                     .on_double_click(
                         cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)),
                     )
-                    .on_drag(edge, move |edge, _, window, cx| {
-                        let edge = cx.new(|_| *edge);
-                        let workspace = workspace.clone();
-                        // It's let go of when the drag ends, wherever that is.
-                        cx.observe_release_in(&edge, window, move |edge, window, cx| {
-                            let edge = *edge;
-                            let _ = workspace
-                                .update(cx, |this, cx| this.finish_resizing(edge, window, cx));
-                        })
-                        .detach();
-                        edge
-                    }),
+                    .on_drag(edge, self.start_resizing(cx)),
             )
-            .on_drag_move(
-                cx.listener(move |this, drag: &DragMoveEvent<SidebarEdge>, _, cx| {
+            .on_drag_move(cx.listener(
+                move |this, drag: &DragMoveEvent<SidebarEdge>, window, cx| {
                     let width = drag.event.position.x - drag.bounds.left();
+                    // The sidebar ends where the panel does.
+                    let height = drag.bounds.bottom() - drag.event.position.y;
                     // An icon brings back what there was before, not what the
                     // drag only passed on its way.
                     let before = *drag.drag(cx);
@@ -644,9 +707,14 @@ impl Workspace {
                             width: f32::from(width.round().clamp(least, most)) as u16,
                         }
                     };
+                    if before.with_panel {
+                        this.heights.update(cx, |heights, cx| {
+                            heights.resize_panel(1, height, window, cx);
+                        });
+                    }
                     cx.notify();
-                }),
-            )
+                },
+            ))
     }
 
     /// What there is in the current section.
@@ -757,6 +825,7 @@ impl Render for Workspace {
         // The file can say anything.
         let panel_height = px(self.panel_state.height.into()).clamp(least_height, most_height);
         let workspace = cx.weak_entity();
+        let corner = self.corner(cx);
         let body = h_flex()
             .flex_1()
             .min_h_0()
@@ -776,30 +845,37 @@ impl Render for Workspace {
                             .child(trouble)
                     }))
                     .child(
-                        div().flex_1().min_h_0().child(
-                            v_resizable("workspace")
-                                .on_resize(move |state, _, cx| {
-                                    let height = state.read(cx).sizes().get(1).copied();
-                                    let (Some(height), Some(workspace)) =
-                                        (height, workspace.upgrade())
-                                    else {
-                                        return;
-                                    };
-                                    workspace.update(cx, |this, _| this.panel_resized(height));
-                                })
-                                .child(
-                                    resizable_panel()
-                                        .size_range(px(160.)..px(4000.))
-                                        .child(content),
-                                )
-                                .child(
-                                    resizable_panel()
-                                        .size(panel_height)
-                                        .size_range(least_height..most_height)
-                                        .visible(self.is_panel_open)
-                                        .child(self.panel.clone()),
-                                ),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .child(
+                                v_resizable("workspace")
+                                    .with_state(&self.heights)
+                                    .on_resize(move |state, _, cx| {
+                                        let height = state.read(cx).sizes().get(1).copied();
+                                        let (Some(height), Some(workspace)) =
+                                            (height, workspace.upgrade())
+                                        else {
+                                            return;
+                                        };
+                                        workspace.update(cx, |this, _| this.panel_resized(height));
+                                    })
+                                    .child(
+                                        resizable_panel()
+                                            .size_range(px(160.)..px(4000.))
+                                            .child(content),
+                                    )
+                                    .child(
+                                        resizable_panel()
+                                            .size(panel_height)
+                                            .size_range(least_height..most_height)
+                                            .visible(self.is_panel_open)
+                                            .child(self.panel.clone()),
+                                    ),
+                            )
+                            // Above both edges, where they meet.
+                            .children(corner),
                     ),
             );
         v_flex()
