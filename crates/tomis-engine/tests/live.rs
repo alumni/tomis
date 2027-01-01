@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use tokio::io::AsyncWriteExt as _;
-use tomis_engine::compose::{ComposeAction, Project, Source, Tools, UpOptions};
+use tomis_engine::compose::{ComposeAction, Project, Source, ToolKind, Tools, UpOptions};
 use tomis_engine::create::{Draft, MountDraft, PortDraft, Restart};
 use tomis_engine::model::ContainerState;
 use tomis_engine::pods::PodState;
@@ -819,7 +819,13 @@ fn a_compose_project_goes_up_and_down() {
     let names: Vec<_> = first.keys().map(String::as_str).collect();
     assert_eq!(names, ["debug", "idle", "web"]);
     up_with(UpOptions::default());
-    assert_eq!(members()["web"].id, first["web"].id, "nothing has changed");
+    // Older versions of Podman give a network's name for its ID. Docker Compose
+    // takes that for another network, and recreates the container each time.
+    let is_mixed = engine.info().kind == EngineKind::Podman
+        && source.started_with == Some(ToolKind::DockerCompose);
+    if !is_mixed {
+        assert_eq!(members()["web"].id, first["web"].id, "nothing has changed");
+    }
     up_with(UpOptions {
         recreate: true,
         ..UpOptions::default()
