@@ -9,6 +9,7 @@
 - The images are listed under their repository. A menu above the list puts them under their registry instead, or under both, or turns that off.
 - The registry and the tag of an image are fainter than the rest of its name, where the name has more than one of them.
 - A dot before an image says that a container uses it, and a ring that none does.
+- A button copies a container's image, and an image's ID or one of its names.
 - The `icon_size` setting also applies while the sidebar is expanded. A right click on the sidebar's icons changes it, and dragging the sidebar's edge no longer does.
 - The corner where the sidebar meets the panel with the terminals can be dragged, which resizes both.
 - The version is in the title bar, next to the name, instead of in the status bar.

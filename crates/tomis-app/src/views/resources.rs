@@ -85,6 +85,10 @@ pub trait Resource: Row {
     const WARNING: &'static str;
     /// Offers to include what's `Unused::Named` when clearing up.
     const INCLUDE_NAMED: &'static str = "";
+    /// The fact in its details that can be copied, and what the button says.
+    const COPIED_FACT: Option<(&'static str, &'static str)> = None;
+    /// The list of names in its details that can be copied.
+    const COPIED_SECTION: Option<&'static str> = None;
 
     fn target(&self) -> Target;
     fn users(&self) -> &[String];
@@ -261,6 +265,8 @@ impl Resource for Used<Image> {
     const WARNING: &'static str = "To use it again, you'll have to pull or build it again. Another name for the same \
          image keeps working.";
     const INCLUDE_NAMED: &'static str = "Also remove images that have a name";
+    const COPIED_FACT: Option<(&'static str, &'static str)> = Some(("ID", "Copy the ID"));
+    const COPIED_SECTION: Option<&'static str> = Some("Names");
 
     fn target(&self) -> Target {
         self.item.target()
@@ -813,7 +819,13 @@ impl<R: Resource> ResourcePanel<R> {
         // Long, so it gets a line of its own.
         for (label, value) in &details.facts {
             let span = if value.len() > 40 { 2 } else { 1 };
-            list = list.item(*label, value.clone(), span);
+            let shown = match R::COPIED_FACT {
+                Some((fact, tip)) if fact == *label => {
+                    facts::copied("copy-fact", value.clone(), value.clone(), tip)
+                }
+                _ => value.clone().into_any_element(),
+            };
+            list = list.item(*label, shown, span);
         }
         let users = self.row.users();
         let mut sections = vec![(
@@ -828,7 +840,7 @@ impl<R: Resource> ResourcePanel<R> {
             let rows = rows.map(|(name, value)| (R::detail_name(title, name), value.clone()));
             (*title, rows.collect())
         }));
-        facts::page(list, sections, cx)
+        facts::page(list, sections, R::COPIED_SECTION, cx)
     }
 }
 

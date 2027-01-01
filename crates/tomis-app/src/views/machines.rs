@@ -228,7 +228,7 @@ impl MachinesView {
                     .item("Memory", format::gibibytes(machine.memory), 1)
                     .item("Disk", format::gibibytes(machine.disk), 1)
                     .item("Runs on", facts::or_dash(&machine.provider), 1);
-                facts::page(list, Vec::new(), cx)
+                facts::page(list, Vec::new(), None, cx)
             }
         };
         let state = machine.as_ref().map(|machine| match machine.is_default {

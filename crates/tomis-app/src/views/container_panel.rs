@@ -2,7 +2,6 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::menu::DropdownMenu as _;
@@ -292,16 +291,12 @@ impl ContainerPanel {
         let Some(details) = &self.details else {
             return facts::notice("Loading…", cx);
         };
-        let id = h_flex()
-            .gap_1()
-            .child(short_id(&details.id).to_owned())
-            .child(
-                Clipboard::new("copy-id")
-                    .tooltip("Copy the full ID")
-                    .accessibility_label("Copy the full ID")
-                    .value(details.id.clone()),
-            )
-            .into_any_element();
+        let id = facts::copied(
+            "copy-id",
+            short_id(&details.id).to_owned(),
+            details.id.clone(),
+            "Copy the full ID",
+        );
         // Can be a whole script. The Inspect tab has all of it.
         let words: Vec<_> = details.command.split_whitespace().collect();
         let command = div()
@@ -311,7 +306,12 @@ impl ContainerPanel {
         let image = if details.image.is_empty() {
             facts::or_dash("").into_any_element()
         } else {
-            Name::image(&details.image).render(cx)
+            facts::copied(
+                "copy-image",
+                Name::image(&details.image).render(cx),
+                details.image.clone(),
+                "Copy the image",
+            )
         };
         let mut list = DescriptionList::horizontal()
             .item("ID", id, 1)
@@ -359,7 +359,7 @@ impl ContainerPanel {
             ("Networks", facts::plain(&networks.collect::<Vec<_>>())),
             ("Environment", facts::plain(&details.environment)),
         ];
-        facts::page(list, sections, cx)
+        facts::page(list, sections, None, cx)
     }
 
     fn terminal(&self, cx: &mut Context<Self>) -> AnyElement {

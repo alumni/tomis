@@ -1,10 +1,11 @@
 //! Shows what's known about something.
 
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, SharedString, div, px};
+use gpui_kit::{AnyElement, App, ElementId, SharedString, div, px};
 
 use super::list::Name;
 
@@ -23,16 +24,37 @@ pub fn or_dash(text: &str) -> SharedString {
     }
 }
 
+/// Something with a button next to it that copies `value`.
+pub fn copied(
+    id: impl Into<ElementId>,
+    shown: impl IntoElement,
+    value: impl Into<SharedString>,
+    label: &'static str,
+) -> AnyElement {
+    h_flex()
+        .gap_1()
+        .child(div().min_w_0().child(shown))
+        .child(
+            Clipboard::new(id)
+                .tooltip(label)
+                .accessibility_label(label)
+                .value(value),
+        )
+        .into_any_element()
+}
+
 /// A table of facts, then lists with a title each. Empty lists are left out.
+/// The names in the list titled `copied` have a button that copies them.
 pub fn page(
     facts: DescriptionList,
     sections: Vec<(&'static str, Vec<(Name, String)>)>,
+    copied: Option<&'static str>,
     cx: &App,
 ) -> AnyElement {
     let sections: Vec<_> = sections
         .into_iter()
         .filter(|(_, rows)| !rows.is_empty())
-        .map(|(title, rows)| section(title, rows, cx))
+        .map(|(title, rows)| section(title, rows, copied == Some(title), cx))
         .collect();
     v_flex()
         .id("overview")
@@ -49,11 +71,20 @@ pub fn page(
         .into_any_element()
 }
 
-fn section(title: &'static str, rows: Vec<(Name, String)>, cx: &App) -> impl IntoElement {
+fn section(
+    title: &'static str,
+    rows: Vec<(Name, String)>,
+    copy: bool,
+    cx: &App,
+) -> impl IntoElement {
     v_flex()
         .gap_1()
         .child(div().font_semibold().child(title))
-        .children(rows.into_iter().map(|(name, value)| {
+        .children(rows.into_iter().enumerate().map(|(index, (name, value))| {
+            if copy {
+                let id = (title, index);
+                return copied(id, name.render(cx), name.text(), "Copy the name");
+            }
             // A list of names alone gets the full width.
             if value.is_empty() {
                 return div().child(name.render(cx)).into_any_element();
