@@ -11,8 +11,8 @@ use gpui_kit::component::sidebar::{
 };
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
-    ActiveTheme as _, Collapsible as _, Icon, InteractiveElementExt as _, Sizable as _,
-    StyledExt as _, TitleBar, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Collapsible as _, Icon, InteractiveElementExt as _, Selectable as _,
+    Sizable as _, StyledExt as _, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -396,18 +396,19 @@ impl Workspace {
     }
 
     fn panel_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (icon, label) = if self.is_panel_open {
-            (IconName::PanelBottomClose, "Hide the panel")
+        let label = if self.is_panel_open {
+            "Hide the terminals"
         } else {
-            (IconName::PanelBottomOpen, "Show the panel")
+            "Show the terminals"
         };
         Button::new("toggle-panel")
             .small()
             .ghost()
-            .icon(icon)
+            .icon(IconName::SquareTerminal)
             .tooltip(label)
             .accessibility_label(label)
             .aria_expanded(self.is_panel_open)
+            .selected(self.is_panel_open)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)))
     }
 
@@ -469,9 +470,13 @@ impl Workspace {
         StatusBar::new()
             .flex_none()
             .left(self.sidebar_toggle(cx))
-            .left(self.panel_toggle(cx))
             .left(self.engine_switcher(cx))
-            .right(h_flex().children(self.update_button(cx)).child(version))
+            .right(
+                h_flex()
+                    .children(self.update_button(cx))
+                    .child(version)
+                    .child(self.panel_toggle(cx)),
+            )
     }
 
     fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

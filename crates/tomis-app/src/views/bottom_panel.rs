@@ -199,7 +199,7 @@ impl BottomPanel {
                 )),
             )
             .child(
-                button("hide-panel", IconName::ChevronDown, "Hide the panel")
+                button("hide-panel", IconName::X, "Hide the panel")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Hide))),
             );
         TabBar::new("panel-tabs")
