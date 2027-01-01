@@ -7755,7 +7755,7 @@ dependencies = [
 
 [[package]]
 name = "tomis"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "dirs 7.0.0",
  "embed-resource",
@@ -7780,7 +7780,7 @@ dependencies = [
 
 [[package]]
 name = "tomis-engine"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bollard",
  "flate2",
@@ -7804,7 +7804,7 @@ dependencies = [
 
 [[package]]
 name = "tomis-terminal"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "alacritty_terminal",
  "gpui-kit",
@@ -7812,7 +7812,7 @@ dependencies = [
 
 [[package]]
 name = "tomis-testing"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bollard",
  "futures",
