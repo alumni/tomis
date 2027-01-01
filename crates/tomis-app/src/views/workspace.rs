@@ -477,23 +477,6 @@ impl Workspace {
         }
     }
 
-    fn sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_collapsed = self.settings.sidebar.collapsed;
-        let (icon, label) = if is_collapsed {
-            (IconName::PanelLeftOpen, "Expand the sidebar")
-        } else {
-            (IconName::PanelLeftClose, "Collapse the sidebar")
-        };
-        Button::new("toggle-sidebar")
-            .small()
-            .ghost()
-            .icon(icon)
-            .tooltip(label)
-            .accessibility_label(label)
-            .aria_expanded(!is_collapsed)
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
-    }
-
     /// Only there if there's a newer version.
     fn update_button(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let version = self.updates.read(cx).available()?;
@@ -511,7 +494,6 @@ impl Workspace {
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         StatusBar::new()
             .flex_none()
-            .left(self.sidebar_toggle(cx))
             .left(self.engine_switcher(cx))
             .right(
                 h_flex()
@@ -630,8 +612,8 @@ impl Workspace {
             .on_drag_move(
                 cx.listener(move |this, drag: &DragMoveEvent<SidebarEdge>, _, cx| {
                     let width = drag.event.position.x - drag.bounds.left();
-                    // The button brings back what there was before, not what
-                    // the drag only passed on its way.
+                    // An icon brings back what there was before, not what the
+                    // drag only passed on its way.
                     let before = *drag.drag(cx);
                     if width < LIST_FROM {
                         this.settings.sidebar = SidebarSettings {

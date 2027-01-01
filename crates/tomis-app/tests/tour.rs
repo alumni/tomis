@@ -1271,7 +1271,7 @@ fn settings() {
     drag_sidebar(&mut tour, &[30.]);
     assert!(sidebar_width(&mut tour) > usual);
     assert!(!path.exists(), "the width isn't a setting");
-    tour.click("toggle-sidebar");
+    tour.click_label("Containers");
     tour.pause();
     let normal = sidebar_width(&mut tour);
     assert!(saved().contains("\"collapsed\": true"), "{}", saved());
@@ -1292,7 +1292,7 @@ fn settings() {
     let mut tour = start();
     assert_eq!(sidebar_width(&mut tour), wide);
     for expected in [small, wide, small] {
-        tour.click("toggle-sidebar");
+        tour.click_label("Containers");
         tour.pause();
         assert_eq!(sidebar_width(&mut tour), expected);
     }
@@ -1404,14 +1404,14 @@ fn settings() {
     let mut tour = start();
     assert_eq!(sidebar_width(&mut tour), usual);
     tour.save("settings-unreadable");
-    tour.click("toggle-sidebar");
+    tour.click_label("Containers");
     tour.pause();
     assert_eq!(sidebar_width(&mut tour), normal);
     tour.save("settings-not-saved");
     assert_eq!(saved(), "{ \"sidebar\": \n");
 }
 
-/// Resizes the sidebar and leaves only its icons, with its edge and its button.
+/// Resizes the sidebar and leaves only its icons, with its edge or one of them.
 fn sidebar(tour: &mut Tour) {
     let width = sidebar_width;
     let drag = drag_sidebar;
@@ -1437,9 +1437,9 @@ fn sidebar(tour: &mut Tour) {
     let small = width(tour);
     assert!(small < narrow);
     tour.save("sidebar-small-icons");
-    // The button brings back what there was.
+    // The section's icon brings back what there was.
     for expected in [wide, small] {
-        tour.click("toggle-sidebar");
+        tour.click_label("Containers");
         tour.pause();
         assert_eq!(width(tour), expected);
     }
@@ -1461,7 +1461,7 @@ fn sidebar(tour: &mut Tour) {
     drag(tour, &[-1000., 0.]);
     assert!((width(tour) - least).abs() < gpui_kit::px(5.));
 
-    tour.click("toggle-sidebar");
+    tour.click_label("Containers");
     tour.pause();
     assert_eq!(width(tour), narrow);
 
