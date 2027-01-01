@@ -1,22 +1,14 @@
 //! The list of Compose projects, and how one is added to it.
 
-use std::cell::Cell;
 use std::cmp::Ordering;
-use std::path::PathBuf;
-use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    App, Context, Entity, Focusable as _, Render, SharedString, Subscription, WeakEntity, Window,
-    div,
-};
+use gpui_kit::{App, Context, Entity, Render, SharedString, Subscription, Window};
 use rfd::AsyncFileDialog;
 use tomis_engine::compose::{Project, Source};
 use tomis_engine::{Endpoint, Engine};
@@ -112,13 +104,15 @@ impl ProjectsView {
         let tools = store.clone();
         let list = cx.new(|cx| {
             List::new(store.clone(), window, cx).with_tools(move |_, cx| {
-                let (this, store) = (this.clone(), tools.clone());
+                let this = this.clone();
                 Button::new("open-project")
                     .label("Open…")
                     .icon(IconName::FolderOpen)
                     .small()
                     .disabled(tools.read(cx).engine().is_none())
-                    .on_click(move |_, window, cx| ask_for_file(&this, &store, window, cx))
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| this.browse(window, cx)).ok();
+                    })
                     .into_any_element()
             })
         });
@@ -188,6 +182,34 @@ impl ProjectsView {
         panel.update(cx, |panel, cx| panel.set_project(project, window, cx));
     }
 
+    /// Lets the user pick a project's file in the system's own dialog. It isn't
+    /// GPUI's prompt because that one can't filter files.
+    fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut dialog = AsyncFileDialog::new()
+            .set_title("Open a Compose project")
+            .set_parent(&*window)
+            .add_filter("YAML files", &["yml", "yaml"]);
+        // macOS can't switch between filters. It would apply both at once.
+        if cfg!(not(target_os = "macos")) {
+            dialog = dialog.add_filter("All files", &["*"]);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(file) = dialog.pick_file().await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| match Source::open(file.path()) {
+                Ok(source) => this.open(source, window, cx),
+                Err(error) => {
+                    let notification =
+                        Notification::error(error.to_string()).title("Couldn't open the project");
+                    window.push_notification(notification, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn open(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
         let key = self
             .store
@@ -221,99 +243,4 @@ impl Render for ProjectsView {
             panel.map(|(panel, _)| panel.clone().into_any_element()),
         )
     }
-}
-
-fn ask_for_file(
-    view: &WeakEntity<ProjectsView>,
-    store: &Entity<EngineStore>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if store.read(cx).engine().is_none() {
-        return;
-    }
-    let view = view.clone();
-    let path = cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/compose.yaml"));
-    let input = path.clone();
-    let problem = Rc::new(Cell::new(None::<SharedString>));
-    window.open_alert_dialog(cx, move |dialog, _, cx| {
-        let (view, chosen) = (view.clone(), path.clone());
-        let browsed = path.clone();
-        let shown = problem.take();
-        problem.set(shown.clone());
-        let problem = problem.clone();
-        dialog
-            .confirm()
-            .title("Open a Compose project")
-            .description(
-                v_flex()
-                    .gap_3()
-                    .child("Nothing starts until you ask for it.")
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&path)
-                                        .id("compose-file")
-                                        .aria_label("Compose file")
-                                        .small(),
-                                ),
-                            )
-                            .child(
-                                Button::new("browse")
-                                    .label("Browse…")
-                                    .small()
-                                    .on_click(move |_, window, cx| browse(&browsed, window, cx)),
-                            ),
-                    )
-                    .children(
-                        shown.map(|problem| div().text_color(cx.theme().danger).child(problem)),
-                    ),
-            )
-            .ok_text("Open")
-            .on_ok(move |_, window, cx| {
-                let path = chosen.read(cx).value().trim().to_owned();
-                match Source::open(&PathBuf::from(path)) {
-                    Ok(source) => {
-                        view.update(cx, |view, cx| view.open(source, window, cx))
-                            .ok();
-                        true
-                    }
-                    Err(error) => {
-                        problem.set(Some(error.to_string().into()));
-                        window.refresh();
-                        false
-                    }
-                }
-            })
-    });
-    // The dialog takes the focus when it opens; typing should work at once.
-    window.defer(cx, move |window, cx| {
-        input.focus_handle(cx).focus(window, cx);
-    });
-}
-
-/// Lets the user pick a file in the system's own dialog. It isn't GPUI's
-/// prompt because that one can't filter files.
-fn browse(path: &Entity<InputState>, window: &mut Window, cx: &mut App) {
-    let mut dialog = AsyncFileDialog::new()
-        .set_title("Open a Compose project")
-        .set_parent(&*window)
-        .add_filter("YAML files", &["yml", "yaml"]);
-    // macOS can't switch between filters. It would apply both at once.
-    if cfg!(not(target_os = "macos")) {
-        dialog = dialog.add_filter("All files", &["*"]);
-    }
-    let path = path.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            let Some(file) = dialog.pick_file().await else {
-                return;
-            };
-            let file = file.path().display().to_string();
-            path.update_in(cx, |path, window, cx| path.set_value(file, window, cx))
-                .ok();
-        })
-        .detach();
 }

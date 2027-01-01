@@ -30,9 +30,20 @@ struct Tour {
 impl Tour {
     /// Starts with the usual settings, whatever the user's own are.
     fn start(environment: Environment) -> Self {
+        Self::start_with_projects(environment, serde_json::json!([]))
+    }
+
+    /// Starts as if these projects had been opened before. The system's file
+    /// dialog, which opens them, can't be used from here.
+    fn start_with_projects(environment: Environment, projects: serde_json::Value) -> Self {
         let folder = tempfile::tempdir().expect("create a folder");
         let path = folder.path().join("settings.json");
         Self::remember_update(&path, env!("CARGO_PKG_VERSION"));
+        let state = folder.path().join("state.json");
+        let text = std::fs::read(&state).expect("read the state");
+        let mut kept: serde_json::Value = serde_json::from_slice(&text).expect("it's JSON");
+        kept["projects"] = projects;
+        std::fs::write(&state, kept.to_string()).expect("write the state");
         let settings = SettingsFile::at(path);
         let mut tour = Self::start_with(environment, settings);
         tour.settings_folder = Some(folder);
@@ -589,7 +600,7 @@ fn create() {
         && container.volumes == [volume.as_str()]));
 }
 
-/// Opens a Compose file, starts what it describes and takes it down again.
+/// Starts a project that has no containers yet and takes it down again.
 fn projects() {
     let sandbox = Sandbox::new();
     let engine = sandbox.engine();
@@ -605,17 +616,13 @@ fn projects() {
         project.map_or(0, |project| project.containers.len())
     };
 
-    let mut tour = Tour::start(Environment::current());
+    let mut opened = serde_json::to_value(&source).expect("it can be saved");
+    opened["engine"] = engine.endpoint().to_string().into();
+    opened["name"] = name.as_str().into();
+    let projects = serde_json::json!([opened]);
+    let mut tour = Tour::start_with_projects(Environment::current(), projects);
     tour.click_label("Projects");
-    tour.click("open-project");
-    tour.pause();
-    tour.retype("/nowhere/compose.yaml");
-    tour.click("ok");
-    tour.pause();
-    tour.save("project-open");
-    tour.click("compose-file");
-    tour.retype(&file.display().to_string());
-    tour.close_dialog("ok");
+    tour.click_label(&name);
     tour.wait_for("the project's panel", |window, _| {
         window.try_find("close-panel").is_some()
     });
