@@ -1,3 +1,5 @@
+<img alt="" src="packaging/icons/tomis.svg" width="96" height="96">
+
 # Tomis
 
 A native desktop app for managing containers. It works with Docker and Podman
@@ -11,10 +13,10 @@ on Linux, Windows and macOS.
 - **Containers:** create, start, stop, pause and remove them, and see their
   logs, settings, files, a terminal and charts of what they use.
 - **Images, volumes and networks:** list and remove them, pull images, and see
-  the files of volumes and images, and the layers those of an image came from.
-- **Compose:** see the projects that exist, and bring one up or down from its
-  file, or just a single service up. The logs of all services can be read together,
-  next to what each of them uses. This needs Docker Compose or podman-compose.
+  the files of volumes and images, and the layers of images.
+- **Compose:** see the projects that exist, with their logs and what they use,
+  bring one up or down, or bring up a single service. This needs Docker Compose
+  or podman-compose.
 - **Podman:** pods, and Podman machines.
 - **Terminals:** on your computer too, in a panel at the bottom that
   Ctrl+` shows and hides. From a project, they start in its folder.
@@ -24,12 +26,14 @@ it's set. It asks before it removes anything, and it collects no data. It can't
 yet use engines on other computers, sign in to registries or build images.
 
 Tomis is new. It has been used on Linux x64 with Podman; the other systems and
-Docker have had much less testing, so please report what doesn't work.
+Docker have had much less testing, so please [report](../../issues) what doesn't
+work.
 
 ## Installing
 
 Download the file for your system from the [releases](../../releases) page.
-`SHA256SUMS` there lists the checksums.
+`SHA256SUMS` there lists the checksums. [CHANGELOG.md](CHANGELOG.md) says what's
+new in each version.
 
 ### Linux (x64, arm64)
 
@@ -92,9 +96,8 @@ There's no file until something has changed. These are the usual settings:
 }
 ```
 
-Tomis asks GitHub for its latest version at most once every 24 hours, unless you
-check for updates yourself in the settings. You can turn off the daily check
-there too, and then Tomis only asks when you do.
+Tomis asks GitHub for its latest version once a day, which you can turn off in
+the settings.
 
 ## Contributing
 
