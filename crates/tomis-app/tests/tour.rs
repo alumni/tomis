@@ -1241,6 +1241,22 @@ fn drag_sidebar(tour: &mut Tour, places: &[f32]) {
     tour.pause();
 }
 
+/// Picks from the menu of the sidebar's icons, opened this far down from their
+/// top.
+fn pick_icon_size(tour: &mut Tour, down: f32, label: &str) {
+    tour.update(|window, cx| {
+        let icons = window.find("sidebar-icons").bounds();
+        let place = gpui_kit::point(icons.center().x, icons.top() + gpui_kit::px(down));
+        window.pointer_down(place, MouseButton::Right, cx);
+        window.pointer_up(place, MouseButton::Right, cx);
+    });
+    tour.wait_for_label(label);
+    tour.pause();
+    tour.save("sidebar-menu");
+    tour.click_label(label);
+    tour.pause();
+}
+
 /// Picks a font by its name.
 fn pick_font(tour: &mut Tour, list: &'static str, name: &str) {
     tour.click(list);
@@ -1296,6 +1312,21 @@ fn settings() {
         tour.pause();
         assert_eq!(sidebar_width(&mut tour), expected);
     }
+    // The menu is there on an icon and below them, with and without the list.
+    pick_icon_size(&mut tour, 30., "Normal icons");
+    assert_eq!(sidebar_width(&mut tour), normal);
+    assert!(saved().contains("\"icon_size\": \"normal\""), "{}", saved());
+    tour.click_label("Containers");
+    tour.pause();
+    for (label, size) in [("Small icons", "small"), ("Normal icons", "normal")] {
+        pick_icon_size(&mut tour, 400., label);
+        assert_eq!(sidebar_width(&mut tour), wide);
+        let expected = format!("\"icon_size\": \"{size}\"");
+        assert!(saved().contains(&expected), "{}", saved());
+    }
+    tour.click_label("Containers");
+    pick_icon_size(&mut tour, 400., "Small icons");
+    assert_eq!(sidebar_width(&mut tour), small);
     drop(tour);
 
     let mut tour = start();

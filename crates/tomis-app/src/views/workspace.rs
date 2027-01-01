@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{HandleEdge, resizable_panel, resize_handle, v_resizable};
 use gpui_kit::component::sidebar::{
@@ -386,6 +386,14 @@ impl Workspace {
         cx.notify();
     }
 
+    fn set_icon_size(&mut self, size: IconSize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.sidebar.icon_size != size {
+            self.settings.sidebar.icon_size = size;
+            self.save_settings(window, cx);
+            cx.notify();
+        }
+    }
+
     /// Goes to a section and shows its list, or hides the list if it's there
     /// already.
     fn pick_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
@@ -562,18 +570,33 @@ impl Workspace {
             state_before: self.sidebar_state,
         };
         let workspace = cx.weak_entity();
+        let menu_workspace = workspace.clone();
         div()
             .flex()
             .flex_none()
             .relative()
             .child(
                 div()
+                    .id("sidebar-icons")
+                    .test_support()
                     .flex_none()
                     // The library keeps room for icons of the normal size.
-                    .when(is_small, |this| {
-                        this.mr(SMALL_ICONS_WIDTH - COLLAPSED_WIDTH)
-                    })
-                    .child(icons),
+                    .w(icons_width)
+                    .child(icons)
+                    .context_menu(move |menu, _, _| {
+                        let item = |label: &'static str, size| {
+                            let workspace = menu_workspace.clone();
+                            PopupMenuItem::new(label)
+                                .checked(settings.icon_size == size)
+                                .on_click(move |_, window, cx| {
+                                    let _ = workspace.update(cx, |this, cx| {
+                                        this.set_icon_size(size, window, cx);
+                                    });
+                                })
+                        };
+                        menu.item(item("Normal icons", IconSize::Normal))
+                            .item(item("Small icons", IconSize::Small))
+                    }),
             )
             .when(!settings.collapsed, |this| {
                 this.child(
