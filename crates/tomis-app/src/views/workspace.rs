@@ -19,9 +19,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Axis, Context, DragMoveEvent, Empty, Entity, MouseButton,
-    MouseMoveEvent, Pixels, Point, Render, SharedString, Subscription, TestSupportExt as _, Window,
-    deferred, div, img, px, relative,
+    Anchor, AnyElement, App, Axis, Context, DragMoveEvent, Empty, Entity, FontWeight, MouseButton,
+    MouseMoveEvent, Pixels, Point, Rems, Render, SharedString, Subscription, TestSupportExt as _,
+    TextStyle, Window, deferred, div, img, px, relative, rems,
 };
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Advice, Engine, EngineKind, Target, machine};
@@ -125,6 +125,30 @@ impl Render for SidebarEdge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
     }
+}
+
+/// How far below its top a line of text in the app's font has its baseline, in
+/// whole pixels of the screen. `items_baseline` only lines up the bottoms.
+fn baseline(
+    text: &'static str,
+    size: Rems,
+    weight: FontWeight,
+    window: &Window,
+    cx: &App,
+) -> Pixels {
+    let style = TextStyle {
+        font_family: cx.theme().font_family.clone(),
+        font_size: size.into(),
+        font_weight: weight,
+        ..window.text_style()
+    };
+    let size = size.to_pixels(window.rem_size());
+    let height = style.line_height.to_pixels(size.into(), window.rem_size());
+    let run = style.to_run(text.len());
+    let line = window
+        .text_system()
+        .shape_line(text.into(), size, &[run], None);
+    window.pixel_snap((window.pixel_snap(height) + line.ascent - line.descent) / 2.)
 }
 
 /// How wide the sidebar can be in this window, where the details need room too.
@@ -417,11 +441,13 @@ impl Workspace {
         )
     }
 
-    fn title_bar(&self, cx: &App) -> impl IntoElement {
+    fn title_bar(&self, window: &Window, cx: &App) -> impl IntoElement {
+        let (name_size, version_size) = (rems(0.875), rems(0.75));
+        let name_baseline = baseline(crate::APP_NAME, name_size, FontWeight::MEDIUM, window, cx);
+        let version_baseline = baseline(VERSION, version_size, FontWeight::NORMAL, window, cx);
         let version = div()
-            // Puts the smaller text on the same line as the name.
-            .pb_px()
-            .text_xs()
+            .mt(name_baseline - version_baseline)
+            .text_size(version_size)
             .font_normal()
             .text_color(cx.theme().muted_foreground)
             .child(VERSION);
@@ -429,7 +455,7 @@ impl Workspace {
             .id("title")
             .test_support()
             .aria_label(format!("{} {VERSION}", crate::APP_NAME))
-            .items_end()
+            .items_start()
             .gap_1p5()
             .child(crate::APP_NAME)
             .child(version);
@@ -439,7 +465,7 @@ impl Workspace {
             .inset_0()
             .justify_center()
             .gap_1p5()
-            .text_sm()
+            .text_size(name_size)
             .font_medium()
             .child(img(APP_ICON).flex_none().size_4())
             .child(name);
@@ -999,7 +1025,7 @@ impl Render for Workspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.title_bar(cx))
+            .child(self.title_bar(window, cx))
             .child(body)
             .child(self.status_bar(cx))
     }
