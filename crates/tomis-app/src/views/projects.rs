@@ -14,9 +14,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, Focusable as _, PathPromptOptions, Render, SharedString, Subscription,
-    WeakEntity, Window, div,
+    App, Context, Entity, Focusable as _, Render, SharedString, Subscription, WeakEntity, Window,
+    div,
 };
+use rfd::AsyncFileDialog;
 use tomis_engine::compose::{Project, Source};
 use tomis_engine::{Endpoint, Engine};
 
@@ -293,24 +294,24 @@ fn ask_for_file(
     });
 }
 
-/// Lets the user pick a file in the system's own dialog.
+/// Lets the user pick a file in the system's own dialog. It isn't GPUI's
+/// prompt because that one can't filter files.
 fn browse(path: &Entity<InputState>, window: &mut Window, cx: &mut App) {
-    let picked = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some("Open".into()),
-    });
+    let mut dialog = AsyncFileDialog::new()
+        .set_title("Open a Compose project")
+        .set_parent(&*window)
+        .add_filter("YAML files", &["yml", "yaml"]);
+    // macOS can't switch between filters. It would apply both at once.
+    if cfg!(not(target_os = "macos")) {
+        dialog = dialog.add_filter("All files", &["*"]);
+    }
     let path = path.downgrade();
     window
         .spawn(cx, async move |cx| {
-            let Ok(Ok(Some(files))) = picked.await else {
+            let Some(file) = dialog.pick_file().await else {
                 return;
             };
-            let Some(file) = files.first() else {
-                return;
-            };
-            let file = file.display().to_string();
+            let file = file.path().display().to_string();
             path.update_in(cx, |path, window, cx| path.set_value(file, window, cx))
                 .ok();
         })

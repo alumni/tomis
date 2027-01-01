@@ -11,11 +11,12 @@ pkgdesc='Manage Docker and Podman containers'
 arch=(x86_64 aarch64)
 url='https://github.com/alumni/tomis'
 license=('MIT OR Apache-2.0')
-# The Vulkan and Wayland libraries are opened at run time, so tools that read
-# the binary don't list them.
+# The D-Bus, Vulkan and Wayland libraries are opened at run time, so tools that
+# read the binary don't list them.
 # Tomis stops at once if it finds none of the fonts it knows. DejaVu is one, but
 # not everything that provides ttf-font is.
 depends=(
+  dbus
   glibc
   hicolor-icon-theme
   libgcc

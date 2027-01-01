@@ -17,6 +17,7 @@ line, because GitHub would show the line breaks.
 - A project's folder and Compose files can be opened with the system's own apps.
 - Projects stay in the list after Tomis is closed or another engine is used, even if they have no containers.
 - A port that's only published on one address shows that address.
+- Browsing for a Compose file only shows YAML files. On Linux and Windows, the dialog can be switched to all files.
 
 ## 0.3.1 - 2026-12-31
 

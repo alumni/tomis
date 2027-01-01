@@ -27,6 +27,7 @@ resources = [
 [package.metadata.packager.deb]
 depends = [
     "libc6",
+    "libdbus-1-3",
     "libgcc-s1",
     "libvulkan1",
     "libwayland-client0",
@@ -50,6 +51,7 @@ gpui-kit.workspace = true
 jiff.workspace = true
 jsonc-parser.workspace = true
 reqwest.workspace = true
+rfd.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
