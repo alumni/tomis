@@ -7,6 +7,7 @@
 - Programs in a terminal that use the mouse, such as editors and file managers, get its clicks and movements. Holding Shift selects text as before.
 - A terminal's tab shows the title that the program in it sets, which for most shells is the folder they're in. Until there is one, it shows the folder the terminal started in.
 - The middle mouse button closes a terminal's tab.
+- The panel with the terminals is as high the next time as it was left.
 
 ## 0.4.0 - 2027-01-01
 

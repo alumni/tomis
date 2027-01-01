@@ -32,13 +32,16 @@ use super::settings::{self, LATEST_RELEASE};
 use crate::appearance;
 use crate::assets::APP_ICON;
 use crate::settings::{IconSize, Settings, SettingsFile, SidebarSettings};
-use crate::state::{SidebarState, StateFile};
+use crate::state::{PanelState, SidebarState, StateFile};
 use crate::stores::{Connection, EngineStore, Notice, Place, Updates};
 
 const VERSION: &str = concat!("Tomis ", env!("CARGO_PKG_VERSION"));
 
 /// Wide enough for the longest name, and never more than half the window.
 const SIDEBAR_WIDTHS: (Pixels, Pixels) = (px(150.), px(360.));
+
+/// Room for a few lines of a terminal, and more than any window is high.
+const PANEL_HEIGHTS: (Pixels, Pixels) = (px(120.), px(4000.));
 
 /// Dragged to less than this, the sidebar shows only its icons. It's halfway
 /// between them and the least width.
@@ -108,6 +111,7 @@ pub struct Workspace {
     /// Saying it once is enough if they can't be saved.
     has_failed_to_save: bool,
     sidebar_state: SidebarState,
+    panel_state: PanelState,
     state_file: StateFile,
     containers: Entity<ContainersView>,
     images: Entity<ResourceView<Used<Image>>>,
@@ -145,6 +149,7 @@ impl Workspace {
             updates.set_automatic(settings.check_for_updates, cx);
         });
         let state_file = settings_file.state_file();
+        let state = state_file.load();
         let panel = cx.new(|_| BottomPanel::default());
         let subscriptions = [
             cx.subscribe(&panel, |this, _, _: &Hide, cx| {
@@ -198,7 +203,8 @@ impl Workspace {
             settings,
             settings_file,
             has_failed_to_save: false,
-            sidebar_state: state_file.load().sidebar,
+            sidebar_state: state.sidebar,
+            panel_state: state.panel,
             state_file,
             containers: cx.new(|cx| ContainersView::new(store.clone(), window, cx)),
             images: cx.new(|cx| ResourceView::new(store.clone(), window, cx)),
@@ -392,6 +398,20 @@ impl Workspace {
             self.is_panel_open = true;
             self.panel.update(cx, |panel, cx| panel.focus(window, cx));
             cx.notify();
+        }
+    }
+
+    /// Keeps the height that the panel was dragged to.
+    fn panel_resized(&mut self, height: Pixels) {
+        let (least, most) = PANEL_HEIGHTS;
+        let panel = PanelState {
+            height: f32::from(height.round().clamp(least, most)) as u16,
+        };
+        // The list above it can be dragged as well, which changes nothing here.
+        if self.is_panel_open && panel != self.panel_state {
+            self.panel_state = panel;
+            // At worst it has the earlier height at the next start.
+            let _ = self.state_file.change(|state| state.panel = panel);
         }
     }
 
@@ -695,6 +715,10 @@ impl Render for Workspace {
             }
             _ => self.content(),
         };
+        let (least_height, most_height) = PANEL_HEIGHTS;
+        // The file can say anything.
+        let panel_height = px(self.panel_state.height.into()).clamp(least_height, most_height);
+        let workspace = cx.weak_entity();
         let body = h_flex()
             .flex_1()
             .min_h_0()
@@ -716,6 +740,15 @@ impl Render for Workspace {
                     .child(
                         div().flex_1().min_h_0().child(
                             v_resizable("workspace")
+                                .on_resize(move |state, _, cx| {
+                                    let height = state.read(cx).sizes().get(1).copied();
+                                    let (Some(height), Some(workspace)) =
+                                        (height, workspace.upgrade())
+                                    else {
+                                        return;
+                                    };
+                                    workspace.update(cx, |this, _| this.panel_resized(height));
+                                })
                                 .child(
                                     resizable_panel()
                                         .size_range(px(160.)..px(4000.))
@@ -723,8 +756,8 @@ impl Render for Workspace {
                                 )
                                 .child(
                                     resizable_panel()
-                                        .size(px(260.))
-                                        .size_range(px(120.)..px(4000.))
+                                        .size(panel_height)
+                                        .size_range(least_height..most_height)
                                         .visible(self.is_panel_open)
                                         .child(self.panel.clone()),
                                 ),

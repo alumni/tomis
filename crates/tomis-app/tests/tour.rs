@@ -762,6 +762,32 @@ fn terminal_panel() {
     });
     tour.pause();
 
+    // The height it's dragged to is kept for the next time.
+    let kept = tour.settings_folder.as_ref().expect("a folder");
+    let state = kept.path().join("state.json");
+    let saved_height = || {
+        let text = std::fs::read(&state).expect("read the state");
+        let state: serde_json::Value = serde_json::from_slice(&text).expect("it's JSON");
+        state["panel"]["height"].as_u64()
+    };
+    assert_eq!(saved_height(), None, "nothing is kept before it's dragged");
+    let edge = tour.update(|window, cx| {
+        let panel = window.find("bottom-panel").bounds();
+        let edge = gpui_kit::point(panel.center().x, panel.top());
+        window.pointer_down(edge, MouseButton::Left, cx);
+        edge
+    });
+    let mut to = edge;
+    // The first move only starts it.
+    for up in [5., 60.] {
+        to = edge - gpui_kit::point(px(0.), px(up));
+        tour.update(|window, cx| window.pointer_move(to, Some(MouseButton::Left), cx));
+        tour.step();
+    }
+    tour.update(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
+    tour.pause();
+    assert_eq!(saved_height(), Some(320));
+
     // The key hides it and brings back what was in it.
     tour.update(|window, cx| window.press("ctrl-`", cx));
     tour.wait_for("the panel to hide", |window, _| !is_open(window));
@@ -823,6 +849,16 @@ fn terminal_panel() {
         window.find_all_by_label(&in_project).len() == 1
     });
     assert_eq!(tabs(&mut tour, &at_home), 1);
+
+    // The next time, the panel opens as high as it was left.
+    let kept = tour.settings_folder.take().expect("a folder");
+    drop(tour);
+    let settings = SettingsFile::at(kept.path().join("settings.json"));
+    let mut tour = Tour::start_with(Environment::current(), settings);
+    tour.click("toggle-panel");
+    tour.wait_for_label(&at_home);
+    let height = tour.update(|window, _| window.find("bottom-panel").bounds().size.height);
+    assert_eq!(height, px(320.));
 }
 
 /// Looks at everything there is about a project with several services, and

@@ -20,6 +20,7 @@ use crate::settings::write;
 #[serde(default)]
 #[schemars(title = "Tomis state")]
 pub struct State {
+    pub panel: PanelState,
     pub sidebar: SidebarState,
     pub update_check: UpdateCheck,
     /// The Compose projects that were used, with all engines.
@@ -63,6 +64,19 @@ impl State {
                 source: source.clone(),
             })
         }));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct PanelState {
+    /// How high the panel with the terminals is, in pixels.
+    pub height: u16,
+}
+
+impl Default for PanelState {
+    fn default() -> Self {
+        Self { height: 260 }
     }
 }
 
@@ -143,6 +157,7 @@ mod tests {
         let file = StateFile::new(Some(path.clone()));
         assert_eq!(file.load(), State::default());
         let state = State {
+            panel: PanelState { height: 300 },
             sidebar: SidebarState { width: 240 },
             update_check: UpdateCheck {
                 checked_at: Some("2026-12-31T12:00:00Z".parse().expect("a time")),
@@ -153,6 +168,8 @@ mod tests {
         // One part at a time, as the app does.
         file.change(|saved| saved.sidebar = state.sidebar)
             .expect("save");
+        file.change(|saved| saved.panel = state.panel)
+            .expect("save");
         file.change(|saved| saved.update_check = state.update_check.clone())
             .expect("save");
         assert_eq!(file.load(), state);
@@ -160,6 +177,9 @@ mod tests {
             fs::read_to_string(&path).expect("read"),
             r#"{
   "$schema": "SCHEMA",
+  "panel": {
+    "height": 300
+  },
   "sidebar": {
     "width": 240
   },
@@ -249,6 +269,7 @@ mod tests {
         .expect("write");
         let state = StateFile::new(Some(path)).load();
         assert_eq!(state.sidebar, SidebarState::default());
+        assert_eq!(state.panel, PanelState::default());
         assert_eq!(
             state.update_check.latest_version,
             Some(Version::new(0, 3, 0))
