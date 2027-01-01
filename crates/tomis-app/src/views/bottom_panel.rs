@@ -9,7 +9,8 @@ use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, EventEmitter, Focusable as _, Render, SharedString, Subscription, Window, div,
+    Context, Entity, EventEmitter, Focusable as _, MouseButton, Render, SharedString, Subscription,
+    Window, div,
 };
 
 use super::local_shell::{Ended, LocalShell, Session};
@@ -177,6 +178,14 @@ impl BottomPanel {
             TabItem::new()
                 .label(tab.label())
                 .aria_label(tab.description())
+                // As tabs close in browsers and editors.
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close(index, window, cx);
+                    }),
+                )
                 .suffix(close)
         });
         let buttons = h_flex()

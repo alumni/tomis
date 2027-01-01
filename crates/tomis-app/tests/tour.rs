@@ -798,6 +798,22 @@ fn terminal_panel() {
     tour.pause();
     tour.save("panel-project");
 
+    // The middle button closes a tab, and the one before it takes over.
+    tour.update(|window, cx| {
+        let tab = window.find_all_by_label(&in_project)[1].bounds().center();
+        window.pointer_down(tab, MouseButton::Middle, cx);
+        window.pointer_up(tab, MouseButton::Middle, cx);
+    });
+    tour.wait_for("the tab to close", |window, _| {
+        window.find_all_by_label(&in_project).len() == 1
+    });
+    tour.click("project-more");
+    tour.click_label("Open a terminal in its folder");
+    tour.wait_for("the project's terminal", |window, _| {
+        window.find_all_by_label(&in_project).len() == 2
+    });
+    tour.pause();
+
     // A shell that ends takes its tab along.
     tour.update(|window, cx| {
         window.input("exit", cx);
