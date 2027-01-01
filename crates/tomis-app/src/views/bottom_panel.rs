@@ -10,7 +10,7 @@ use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Context, Entity, EventEmitter, Focusable as _, MouseButton, Render, SharedString, Subscription,
-    Window, div,
+    TestSupportExt as _, Window, div,
 };
 
 use super::local_shell::{Ended, LocalShell, Session};
@@ -223,6 +223,8 @@ impl Render for BottomPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = self.tabs.get(self.active).map(|tab| tab.shell.clone());
         v_flex()
+            .id("bottom-panel")
+            .test_support()
             .size_full()
             .child(div().flex_none().child(self.tab_bar(cx)))
             .child(div().flex_1().min_h_0().children(shell))

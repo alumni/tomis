@@ -71,9 +71,12 @@ fn toggle_terminal(cx: &mut App) {
     let Some((window, workspace)) = found.or(workspaces.first()).cloned() else {
         return;
     };
-    // Fails if the window is closing.
-    let _ = window.update(cx, |_, window, cx| {
-        let _ = workspace.update(cx, |workspace, cx| workspace.toggle_panel(window, cx));
+    // Afterwards, because the window is busy with the key that asked for this.
+    cx.defer(move |cx| {
+        // Fails if the window is closing.
+        let _ = window.update(cx, |_, window, cx| {
+            let _ = workspace.update(cx, |workspace, cx| workspace.toggle_panel(window, cx));
+        });
     });
 }
 

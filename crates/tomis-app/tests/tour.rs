@@ -690,7 +690,7 @@ fn terminal_panel() {
     let tabs = |tour: &mut Tour, label: &str| {
         tour.update(|window, _| window.find_all_by_label(label).len())
     };
-    let is_open = |window: &Window| window.try_find("panel-tabs").is_some();
+    let is_open = |window: &Window| window.try_find("bottom-panel").is_some();
 
     let home = dirs::home_dir().expect("a home folder");
     let home = home.file_name().expect("a name").to_string_lossy();
