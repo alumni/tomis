@@ -858,9 +858,23 @@ fn terminal_panel() {
         tour.update(|window, cx| window.pointer_move(to, Some(MouseButton::Left), cx));
         tour.step();
     }
-    tour.update(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
     tour.pause();
     tour.save("panel-corner");
+    tour.update(|window, _| {
+        for edge in ["sidebar-edge-mark", "panel-edge-mark"] {
+            assert!(window.try_find(edge).is_some(), "{edge} while dragging");
+        }
+    });
+    tour.update(|window, cx| {
+        window.pointer_up(to, MouseButton::Left, cx);
+        window.pointer_move(to + gpui_kit::point(px(100.), px(-100.)), None, cx);
+    });
+    tour.pause();
+    tour.update(|window, _| {
+        for edge in ["sidebar-edge-mark", "panel-edge-mark"] {
+            assert!(window.try_find(edge).is_none(), "{edge} afterwards");
+        }
+    });
     assert_eq!(saved_height(), Some(350));
     let wider = sidebar_width(&mut tour) - width;
     assert!((wider - px(40.)).abs() <= px(2.), "{wider:?}");
@@ -1556,7 +1570,7 @@ fn sidebar(tour: &mut Tour) {
     let widest = width(tour);
     assert!(widest > first);
     tour.save("sidebar-wide");
-    drag(tour, &[-300.]);
+    drag(tour, &[-350.]);
     let least = width(tour);
     assert!(least < first && least > first / 2.);
     tour.save("sidebar-least");

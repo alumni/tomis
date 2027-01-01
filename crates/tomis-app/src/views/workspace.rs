@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{ResizeHandleRenderer, ResizeHandleState, Transition, transition};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
@@ -18,8 +19,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Axis, Context, DragMoveEvent, Empty, Entity, Pixels, Point, Render,
-    SharedString, Subscription, TestSupportExt as _, Window, div, img, px, relative,
+    Anchor, AnyElement, App, Axis, Context, DragMoveEvent, Empty, Entity, MouseButton,
+    MouseMoveEvent, Pixels, Point, Render, SharedString, Subscription, TestSupportExt as _, Window,
+    deferred, div, img, px, relative,
 };
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Advice, Engine, EngineKind, Target, machine};
@@ -40,7 +42,7 @@ use crate::stores::{Connection, EngineStore, Notice, Place, Updates};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How wide the sidebar can be with a list in it.
-const SIDEBAR_WIDTHS: (Pixels, Pixels) = (px(240.), px(480.));
+const SIDEBAR_WIDTHS: (Pixels, Pixels) = (px(240.), px(800.));
 
 /// Room for a few lines of a terminal, and more than any window is high.
 const PANEL_HEIGHTS: (Pixels, Pixels) = (px(120.), px(4000.));
@@ -54,6 +56,61 @@ const SMALL_ICONS_WIDTH: Pixels = px(40.);
 
 /// How far the corner between the sidebar and the panel reaches each way.
 const CORNER_REACH: Pixels = px(7.);
+
+/// How thick the mark on an edge is, across it.
+const MARK_THICKNESS: Pixels = px(3.);
+
+/// How long the mark on an edge is, and how solid. They're the kit's own.
+fn mark(state: ResizeHandleState) -> (Pixels, f32) {
+    match state {
+        ResizeHandleState::Idle => (px(0.), 0.),
+        ResizeHandleState::Hovered => (px(20.), 0.35),
+        ResizeHandleState::Pressed => (px(28.), 0.6),
+        ResizeHandleState::Dragging => (px(44.), 0.9),
+    }
+}
+
+/// Draws an edge the way the kit does, with the mark that grows under the
+/// pointer. The kit tells each edge only about itself, so this also takes what
+/// happens to the corner, which is for both.
+fn edge_appearance(id: &'static str, corner: ResizeHandleState) -> ResizeHandleRenderer {
+    std::rc::Rc::new(move |edge, window, cx| {
+        let axis = edge.axis();
+        let (own, both) = (mark(edge.state()), mark(corner));
+        let (length, opacity) = if own.0 >= both.0 { own } else { both };
+        let motion = cx.theme().motion_tokens();
+        let policy = Transition::new(motion.duration_fast).easing(motion.easing_move.clone());
+        let length = transition("mark-length", length, policy.clone(), window, cx);
+        // The curve can go past where it ends.
+        let opacity = transition("mark-opacity", opacity, policy, window, cx).clamp(0., 1.);
+        // Half of it is on each side of the line.
+        let back = (MARK_THICKNESS - px(1.)) * -0.5;
+        let line = div().flex_none().flex().bg(cx.theme().border);
+        let line = match axis {
+            Axis::Horizontal => line.w(px(1.)).h_full().items_center(),
+            Axis::Vertical => line.h(px(1.)).w_full().items_start().justify_center(),
+        };
+        let line = line.when(length > px(0.5), |line| {
+            let mark = div()
+                .id(id)
+                .test_support()
+                .flex_none()
+                .rounded(cx.theme().radius_full())
+                .bg(cx.theme().muted_foreground)
+                .opacity(opacity);
+            let mark = match axis {
+                Axis::Horizontal => mark.w(MARK_THICKNESS).h(length).ml(back),
+                Axis::Vertical => mark.h(MARK_THICKNESS).w(length).mt(back),
+            };
+            // The sidebar would cut off the half that's past its edge.
+            line.child(match edge.edge() {
+                Some(_) => deferred(mark).into_any_element(),
+                None => mark.into_any_element(),
+            })
+        });
+        Some(line.into_any_element())
+    })
+}
 
 /// What's dragged to resize the sidebar. There's nothing to see.
 #[derive(Clone, Copy)]
@@ -139,6 +196,8 @@ pub struct Workspace {
     is_panel_open: bool,
     /// How the height is shared between the details and the panel.
     heights: Entity<ResizableState>,
+    /// How far the pointer has gone with the corner.
+    corner: ResizeHandleState,
     _subscriptions: [Subscription; 7],
 }
 
@@ -171,6 +230,8 @@ impl Workspace {
             cx.observe(&heights, |_, _, cx| cx.notify()),
             cx.subscribe(&panel, |this, _, _: &Hide, cx| {
                 this.is_panel_open = false;
+                // The corner goes with it, wherever the pointer is.
+                this.corner = ResizeHandleState::Idle;
                 cx.notify();
             }),
             cx.subscribe_in(&panel, window, |this, _, _: &NewTerminal, window, cx| {
@@ -233,6 +294,7 @@ impl Workspace {
             panel,
             is_panel_open: false,
             heights,
+            corner: ResizeHandleState::Idle,
             store,
             updates,
             _subscriptions: subscriptions,
@@ -441,6 +503,8 @@ impl Workspace {
     pub fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_panel_open {
             self.is_panel_open = false;
+            // The corner goes with it.
+            self.corner = ResizeHandleState::Idle;
             cx.notify();
         } else if self.panel.read(cx).is_empty() {
             let folder = self.terminal_folder(cx);
@@ -498,6 +562,11 @@ impl Workspace {
         move |edge, _, window, cx| {
             let edge = cx.new(|_| *edge);
             let workspace = workspace.clone();
+            if edge.read(cx).with_panel {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.set_corner(ResizeHandleState::Dragging, cx);
+                });
+            }
             // It's let go of when the drag ends, wherever that is.
             cx.observe_release_in(&edge, window, move |edge, window, cx| {
                 let edge = *edge;
@@ -508,8 +577,22 @@ impl Workspace {
         }
     }
 
+    fn set_corner(&mut self, corner: ResizeHandleState, cx: &mut Context<Self>) {
+        if self.corner != corner {
+            self.corner = corner;
+            cx.notify();
+        }
+    }
+
+    /// Ends what the pointer was doing with the corner, if it was that.
+    fn leave_corner(&mut self, from: ResizeHandleState, cx: &mut Context<Self>) {
+        if self.corner == from {
+            self.set_corner(ResizeHandleState::Idle, cx);
+        }
+    }
+
     /// The corner where the sidebar's edge meets the panel's, which resizes
-    /// both. There's nothing to see.
+    /// both. There's nothing to see but the marks on the two edges.
     fn corner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let height = self.panel_height(cx)?;
         let edge = SidebarEdge {
@@ -527,6 +610,34 @@ impl Workspace {
                 .bottom(height - CORNER_REACH)
                 .size(CORNER_REACH * 2.)
                 .cursor_nesw_resize()
+                // Where the pointer is only counts while no button is down.
+                .on_mouse_move(cx.listener(|this, moved: &MouseMoveEvent, _, cx| {
+                    if this.corner == ResizeHandleState::Idle && moved.pressed_button.is_none() {
+                        this.set_corner(ResizeHandleState::Hovered, cx);
+                    }
+                }))
+                .on_hover(cx.listener(|this, is_over: &bool, _, cx| {
+                    if !is_over {
+                        this.leave_corner(ResizeHandleState::Hovered, cx);
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.set_corner(ResizeHandleState::Pressed, cx)),
+                )
+                // The pointer says so when it moves, if it's still over it.
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.leave_corner(ResizeHandleState::Pressed, cx);
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.leave_corner(ResizeHandleState::Pressed, cx);
+                    }),
+                )
                 .on_drag(edge, move |edge, at, window, cx| {
                     start(edge, &at, window, cx)
                 }),
@@ -543,6 +654,7 @@ impl Workspace {
 
     /// Saves what dragging the edge has changed.
     fn finish_resizing(&mut self, edge: SidebarEdge, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_corner(ResizeHandleState::Dragging, cx);
         if edge.with_panel
             && let Some(height) = self.panel_height(cx)
         {
@@ -685,6 +797,7 @@ impl Workspace {
             .child(
                 resize_handle("resize-sidebar", Axis::Horizontal)
                     .inside(HandleEdge::Trailing)
+                    .with_appearance(edge_appearance("sidebar-edge-mark", self.corner))
                     .on_double_click(
                         cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)),
                     )
@@ -852,6 +965,10 @@ impl Render for Workspace {
                             .child(
                                 v_resizable("workspace")
                                     .with_state(&self.heights)
+                                    .with_handle_appearance(edge_appearance(
+                                        "panel-edge-mark",
+                                        self.corner,
+                                    ))
                                     .on_resize(move |state, _, cx| {
                                         let height = state.read(cx).sizes().get(1).copied();
                                         let (Some(height), Some(workspace)) =
