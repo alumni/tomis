@@ -297,8 +297,12 @@ impl<R: Row> List<R> {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let subscriptions = vec![
             cx.observe(&store, |this, _, cx| this.reload(cx)),
+            // Whatever has changed, the highlight may be in the wrong place.
+            cx.observe_in(&cx.entity(), window, |this, _, window, cx| {
+                this.follow_selection(window, cx);
+            }),
             cx.subscribe(&rows, |this, rows, event, cx| {
-                // Drawing it again brings back what Escape has deselected.
+                // Escape has deselected the row, which isn't for it to decide.
                 cx.notify();
                 if let ListEvent::Select(index) | ListEvent::Confirm(index) = event
                     && let Some(key) = rows.read(cx).delegate().key_at(Some(*index))
@@ -449,7 +453,6 @@ impl<R: Row> List<R> {
 
 impl<R: Row> Render for List<R> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.follow_selection(window, cx);
         let name = R::TITLE.to_lowercase();
         let tools = self.tools.as_ref().map(|tools| tools(window, cx));
         let banner = self.banner.as_ref().map(|banner| banner(window, cx));

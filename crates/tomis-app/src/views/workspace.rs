@@ -31,7 +31,7 @@ use super::resources::{ResourceView, Used};
 use super::settings::{self, LATEST_RELEASE};
 use crate::appearance;
 use crate::assets::APP_ICON;
-use crate::settings::{IconSize, Settings, SettingsFile, SidebarSettings};
+use crate::settings::{IconSize, Settings, SettingsFile};
 use crate::state::{PanelState, SidebarState, StateFile};
 use crate::stores::{Connection, EngineStore, Notice, Place, Updates};
 
@@ -53,7 +53,7 @@ const SMALL_ICONS_WIDTH: Pixels = px(40.);
 /// What's dragged to resize the sidebar. There's nothing to see.
 #[derive(Clone, Copy)]
 struct SidebarEdge {
-    settings_before: SidebarSettings,
+    was_collapsed: bool,
     state_before: SidebarState,
 }
 
@@ -472,7 +472,7 @@ impl Workspace {
 
     /// Saves what dragging the edge has changed.
     fn finish_resizing(&mut self, edge: SidebarEdge, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.sidebar != edge.settings_before {
+        if self.settings.sidebar.collapsed != edge.was_collapsed {
             self.save_settings(window, cx);
         }
         let sidebar = self.sidebar_state;
@@ -563,7 +563,7 @@ impl Workspace {
             )))
             .footer(footer);
         let edge = SidebarEdge {
-            settings_before: settings,
+            was_collapsed: settings.collapsed,
             state_before: self.sidebar_state,
         };
         let workspace = cx.weak_entity();

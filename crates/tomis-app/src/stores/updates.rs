@@ -307,12 +307,12 @@ mod tests {
         let updates = start(folder.path(), address, cx);
         // Something else changes after the start.
         file(folder.path())
-            .change(|state| state.sidebar.width = 300)
+            .change(|state| state.sidebar.width = 321)
             .expect("save");
         updates.update(cx, |updates, cx| updates.check(cx));
         finish(&updates, cx);
         let saved = file(folder.path()).load();
-        assert_eq!(saved.sidebar.width, 300);
+        assert_eq!(saved.sidebar.width, 321);
         assert_eq!(
             saved.update_check.latest_version,
             Some(Version::new(999, 0, 0))
