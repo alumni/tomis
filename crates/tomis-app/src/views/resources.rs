@@ -29,7 +29,7 @@ use tomis_engine::{Details, Target};
 use super::contents::{Contents, Owner};
 use super::files::FilesView;
 use super::layers::LayersView;
-use super::list::{Group, List, Row, Selected, compare_text, tool};
+use super::list::{Group, List, Name, Row, Selected, compare_text, tool};
 use super::{create, facts, pulls};
 use crate::state::ImageGrouping;
 use crate::stores::{EngineStore, Notice, Place, key};
@@ -97,6 +97,11 @@ pub trait Resource: Row {
 
     fn name(&self) -> SharedString {
         self.text(0)
+    }
+
+    /// A name in one of the lists of its details.
+    fn detail_name(_section: &str, name: &str) -> Name {
+        Name::plain(name)
     }
 
     fn add_tools(tools: gpui_kit::Div, _store: &Entity<EngineStore>) -> gpui_kit::Div {
@@ -228,31 +233,27 @@ impl Row for Used<Image> {
         let Some(repository) = self.item.repository() else {
             return Vec::new();
         };
-        let group = |name: &str| Group {
-            name: name.to_owned(),
-            kind: None,
-        };
-        let (registry, path) = split_registry(repository);
+        let group = |name: Name| Group { name, kind: None };
+        let [registry, path, _] = self.item.name_parts();
+        // Docker leaves out its own registry.
+        let (whole, _) = split_registry(repository);
         match IMAGE_GROUPINGS.get(grouping) {
-            Some(ImageGrouping::Registry) => vec![group(registry)],
-            Some(ImageGrouping::RegistryAndRepository) => vec![group(registry), group(path)],
-            _ => vec![group(repository)],
+            Some(ImageGrouping::Registry) => vec![group(Name::plain(whole))],
+            Some(ImageGrouping::RegistryAndRepository) => {
+                vec![group(Name::plain(whole)), group(Name::plain(path))]
+            }
+            _ => vec![group([registry.as_str(), &path, ""].into())],
         }
     }
 
     /// Without what's right above.
-    fn name_in_groups(&self, grouping: usize) -> SharedString {
-        if IMAGE_GROUPINGS.get(grouping) != Some(&ImageGrouping::Registry) {
-            return self.item.version().to_owned().into();
+    fn shown_name(&self, grouping: Option<usize>) -> Name {
+        let [registry, path, version] = self.item.name_parts();
+        match grouping.and_then(|grouping| IMAGE_GROUPINGS.get(grouping)) {
+            None => [registry, path, version].into(),
+            Some(ImageGrouping::Registry) => [String::new(), path, version].into(),
+            Some(_) => Name::plain(self.item.version()),
         }
-        let name = self.item.name();
-        let registry = self
-            .item
-            .repository()
-            .map(|repository| split_registry(repository).0);
-        let rest = registry.and_then(|registry| name.strip_prefix(registry)?.strip_prefix('/'));
-        // Docker leaves out its own registry.
-        rest.unwrap_or(&name).to_owned().into()
     }
 }
 
@@ -277,6 +278,13 @@ impl Resource for Used<Image> {
 
     fn is_named(&self) -> bool {
         self.item.tag.is_some()
+    }
+
+    fn detail_name(section: &str, name: &str) -> Name {
+        match section {
+            "Names" => Name::image(name),
+            _ => Name::plain(name),
+        }
     }
 
     fn add_tools(tools: gpui_kit::Div, store: &Entity<EngineStore>) -> gpui_kit::Div {
@@ -812,10 +820,14 @@ impl<R: Resource> ResourcePanel<R> {
             "Used by",
             users
                 .iter()
-                .map(|name| (name.clone(), String::new()))
+                .map(|name| (Name::plain(name.as_str()), String::new()))
                 .collect(),
         )];
-        sections.extend(details.sections.iter().cloned());
+        sections.extend(details.sections.iter().map(|(title, rows)| {
+            let rows = rows.iter();
+            let rows = rows.map(|(name, value)| (R::detail_name(title, name), value.clone()));
+            (*title, rows.collect())
+        }));
         facts::page(list, sections, cx)
     }
 }
@@ -856,7 +868,7 @@ impl<R: Resource> Render for ResourcePanel<R> {
                             .flex_1()
                             .font_semibold()
                             .truncate()
-                            .child(self.row.name()),
+                            .child(self.row.shown_name(None).render(cx)),
                     )
                     .children(self.row.button(&self.store, cx))
                     .child(

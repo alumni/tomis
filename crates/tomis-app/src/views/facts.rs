@@ -6,6 +6,15 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, SharedString, div, px};
 
+use super::list::Name;
+
+/// Rows whose names are all of a piece.
+pub fn plain(rows: &[(String, String)]) -> Vec<(Name, String)> {
+    let rows = rows.iter();
+    rows.map(|(name, value)| (Name::plain(name.as_str()), value.clone()))
+        .collect()
+}
+
 pub fn or_dash(text: &str) -> SharedString {
     if text.is_empty() {
         "–".into()
@@ -17,7 +26,7 @@ pub fn or_dash(text: &str) -> SharedString {
 /// A table of facts, then lists with a title each. Empty lists are left out.
 pub fn page(
     facts: DescriptionList,
-    sections: Vec<(&'static str, Vec<(String, String)>)>,
+    sections: Vec<(&'static str, Vec<(Name, String)>)>,
     cx: &App,
 ) -> AnyElement {
     let sections: Vec<_> = sections
@@ -40,14 +49,14 @@ pub fn page(
         .into_any_element()
 }
 
-fn section(title: &'static str, rows: Vec<(String, String)>, cx: &App) -> impl IntoElement {
+fn section(title: &'static str, rows: Vec<(Name, String)>, cx: &App) -> impl IntoElement {
     v_flex()
         .gap_1()
         .child(div().font_semibold().child(title))
         .children(rows.into_iter().map(|(name, value)| {
             // A list of names alone gets the full width.
             if value.is_empty() {
-                return div().child(name).into_any_element();
+                return div().child(name.render(cx)).into_any_element();
             }
             h_flex()
                 .items_start()
@@ -57,7 +66,7 @@ fn section(title: &'static str, rows: Vec<(String, String)>, cx: &App) -> impl I
                         .flex_none()
                         .w(px(240.))
                         .text_color(cx.theme().muted_foreground)
-                        .child(name),
+                        .child(name.text()),
                 )
                 .child(div().flex_1().min_w_0().child(value))
                 .into_any_element()

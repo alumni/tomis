@@ -15,7 +15,7 @@ use tomis_engine::model::{Container, ContainerState};
 use tomis_engine::{ContainerAction, Endpoint, Engine};
 
 use super::container_panel::{Closed, ContainerPanel};
-use super::list::{Group, List, Row, Selected, compare_text, tool};
+use super::list::{Group, List, Name, Row, Selected, compare_text, tool};
 use super::{container_actions, create};
 use crate::format;
 use crate::stores::{ContainerTab, EngineStore, Notice, Place};
@@ -94,7 +94,7 @@ impl Row for Container {
     /// Its Compose project, or else its pod.
     fn groups(&self, store: &EngineStore, _: usize) -> Vec<Group> {
         let group = |name: &str, kind| Group {
-            name: name.to_owned(),
+            name: Name::plain(name),
             kind: Some(kind),
         };
         if let Some(compose) = &self.compose {

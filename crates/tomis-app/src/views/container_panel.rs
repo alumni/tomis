@@ -23,6 +23,7 @@ use super::containers::{state_mark, state_text};
 use super::contents::{Contents, Owner};
 use super::facts;
 use super::files::FilesView;
+use super::list::Name;
 use super::logs::LogView;
 use super::shell::Shell;
 use super::stats::StatsView;
@@ -307,9 +308,14 @@ impl ContainerPanel {
             .line_clamp(3)
             .child(facts::or_dash(&words.join(" ")))
             .into_any_element();
+        let image = if details.image.is_empty() {
+            facts::or_dash("").into_any_element()
+        } else {
+            Name::image(&details.image).render(cx)
+        };
         let mut list = DescriptionList::horizontal()
             .item("ID", id, 1)
-            .item("Image", facts::or_dash(&details.image), 1)
+            .item("Image", image, 1)
             .item("Command", command, 2)
             .item("Created", format::local(&details.created), 1)
             .item(
@@ -349,9 +355,9 @@ impl ContainerPanel {
             )
         });
         let sections = vec![
-            ("Mounts", mounts.collect()),
-            ("Networks", networks.collect()),
-            ("Environment", details.environment.clone()),
+            ("Mounts", facts::plain(&mounts.collect::<Vec<_>>())),
+            ("Networks", facts::plain(&networks.collect::<Vec<_>>())),
+            ("Environment", facts::plain(&details.environment)),
         ];
         facts::page(list, sections, cx)
     }

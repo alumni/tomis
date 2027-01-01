@@ -10,7 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Focusable as _, SharedString, Window, div, px};
 use tomis_engine::pull::Layer;
 
-use super::list::tool;
+use super::list::{Name, tool};
 use crate::format;
 use crate::stores::{EngineStore, Pull};
 
@@ -100,7 +100,7 @@ fn row(pull: &Pull, store: &Entity<EngineStore>, cx: &App) -> impl IntoElement +
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(pull.reference.clone()),
+                        .child(Name::image(&pull.reference).render(cx)),
                 )
                 .child(
                     Button::new(("end-pull", id))

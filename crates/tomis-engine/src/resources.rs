@@ -48,10 +48,20 @@ impl Image {
     }
 
     pub fn name(&self) -> String {
+        self.name_parts().concat()
+    }
+
+    /// The registry, the path and the version, as in [`name_parts`]. The ID
+    /// stands for what isn't known.
+    pub fn name_parts(&self) -> [String; 3] {
+        let id = short_id(&self.id);
         match (&self.tag, &self.origin) {
-            (Some(tag), _) => tag.clone(),
-            (None, Some(origin)) => format!("{origin} ({})", short_id(&self.id)),
-            (None, None) => short_id(&self.id).to_owned(),
+            (Some(tag), _) => name_parts(tag).map(str::to_owned),
+            (None, Some(origin)) => {
+                let [registry, path, _] = name_parts(origin);
+                [registry.to_owned(), path.to_owned(), format!(" ({id})")]
+            }
+            (None, None) => [String::new(), id.to_owned(), String::new()],
         }
     }
 
@@ -99,6 +109,25 @@ pub fn split_registry(repository: &str) -> (&str, &str) {
         }
         _ => ("docker.io", repository),
     }
+}
+
+/// The name of an image in parts: the registry with its slash, if the name
+/// has it, then the path, then the tag or the digest with what sets it apart.
+pub fn name_parts(name: &str) -> [&str; 3] {
+    // An ID in place of a name has no parts.
+    if name.starts_with("sha256:") {
+        return ["", name, ""];
+    }
+    // A name can have a tag and a digest, which is after it.
+    let named = name.split_once('@').map_or(name, |(named, _)| named);
+    let version = split_tag(named).0.len();
+    let repository = &name[..version];
+    let registry = repository.len() - split_registry(repository).1.len();
+    [
+        &name[..registry],
+        &name[registry..version],
+        &name[version..],
+    ]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -384,6 +413,34 @@ mod tests {
     }
 
     #[test]
+    fn a_name_has_the_registry_and_the_version_apart() {
+        assert_eq!(
+            name_parts("quay.io/podman/hello:latest"),
+            ["quay.io/", "podman/hello", ":latest"]
+        );
+        assert_eq!(
+            name_parts("localhost:5000/app:1"),
+            ["localhost:5000/", "app", ":1"]
+        );
+        assert_eq!(
+            name_parts("localhost:5000/app"),
+            ["localhost:5000/", "app", ""]
+        );
+        // Docker's own registry is there only if the name says it.
+        assert_eq!(name_parts("library/alpine:3"), ["", "library/alpine", ":3"]);
+        assert_eq!(
+            name_parts("quay.io/app@sha256:ff"),
+            ["quay.io/", "app", "@sha256:ff"]
+        );
+        assert_eq!(
+            name_parts("quay.io/app:1.2@sha256:ff"),
+            ["quay.io/", "app", ":1.2@sha256:ff"]
+        );
+        assert_eq!(name_parts("app"), ["", "app", ""]);
+        assert_eq!(name_parts("sha256:ff"), ["", "sha256:ff", ""]);
+    }
+
+    #[test]
     fn an_image_without_a_name_goes_by_its_id() {
         let images = images(
             r#"{"Id":"sha256:0123456789abcdef","ParentId":"","RepoTags":["<none>:<none>"],
@@ -393,6 +450,10 @@ mod tests {
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].name(), "docker.io/library/node (0123456789ab)");
         assert_eq!(images[0].repository(), Some("docker.io/library/node"));
+        assert_eq!(
+            images[0].name_parts(),
+            ["docker.io/", "library/node", " (0123456789ab)"]
+        );
         assert_eq!(images[0].version(), "0123456789ab");
         assert_eq!(
             images[0].target(),

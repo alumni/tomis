@@ -7,6 +7,7 @@
 - Each row of a list has the name and, below it, what's most worth knowing. A menu above the list sorts it.
 - The containers of a Compose project or a pod are listed under its name, which a click collapses. A button above the list turns that off.
 - The images are listed under their repository. A menu above the list puts them under their registry instead, or under both, or turns that off.
+- The registry and the tag of an image are fainter than the rest of its name, where the name has more than one of them.
 - A dot before an image says that a container uses it, and a ring that none does.
 - The `icon_size` setting also applies while the sidebar is expanded. A right click on the sidebar's icons changes it, and dragging the sidebar's edge no longer does.
 - The corner where the sidebar meets the panel with the terminals can be dragged, which resizes both.

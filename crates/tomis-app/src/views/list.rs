@@ -16,9 +16,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Entity, EventEmitter, MouseButton, MouseDownEvent, Render,
-    ScrollStrategy, SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, div, px,
+    Anchor, AnyElement, App, Context, Entity, EventEmitter, HighlightStyle, MouseButton,
+    MouseDownEvent, Render, ScrollStrategy, SharedString, StyledText, Subscription,
+    TestSupportExt as _, WeakEntity, Window, div, px,
 };
+
+use tomis_engine::resources::name_parts;
 
 use crate::stores::{Connection, EngineStore};
 
@@ -74,26 +77,86 @@ pub trait Row: Clone + PartialEq + 'static {
         Vec::new()
     }
 
-    /// What to call it below its groups, which may say the rest.
-    fn name_in_groups(&self, _grouping: usize) -> SharedString {
-        self.text(0)
+    /// What to call it, which below the groups of a grouping may leave out
+    /// what they say.
+    fn shown_name(&self, _grouping: Option<usize>) -> Name {
+        Name::plain(self.text(0))
+    }
+}
+
+/// A name whose start and end may say less than the rest, such as the
+/// registry and the tag of an image. Those are fainter.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Name {
+    pub start: String,
+    pub main: String,
+    pub end: String,
+}
+
+impl Name {
+    pub fn plain(name: impl Into<String>) -> Self {
+        Self {
+            main: name.into(),
+            ..Default::default()
+        }
+    }
+
+    /// The name of an image, as it's written.
+    pub fn image(name: &str) -> Self {
+        name_parts(name).into()
+    }
+
+    pub fn text(&self) -> String {
+        [&*self.start, &self.main, &self.end].concat()
+    }
+
+    /// One text, so that it's cut as one where there's no room.
+    pub fn render(&self, cx: &App) -> AnyElement {
+        let style = HighlightStyle {
+            color: Some(cx.theme().muted_foreground),
+            ..Default::default()
+        };
+        let text = self.text();
+        let main = self.start.len()..self.start.len() + self.main.len();
+        let faint = [0..main.start, main.end..text.len()];
+        let faint = faint.into_iter().filter(|part| !part.is_empty());
+        StyledText::new(text)
+            .with_highlights(faint.map(|part| (part, style)))
+            .into_any_element()
+    }
+}
+
+impl<T: Into<String>> From<[T; 3]> for Name {
+    fn from([start, main, end]: [T; 3]) -> Self {
+        Self {
+            start: start.into(),
+            main: main.into(),
+            end: end.into(),
+        }
     }
 }
 
 /// What has rows of its own, such as a pod.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Group {
-    pub name: String,
+    pub name: Name,
     /// What it is, such as "pod", where the name doesn't tell.
     pub kind: Option<&'static str>,
 }
 
 impl Group {
     fn label(&self) -> String {
-        match self.kind {
-            Some(kind) => format!("{} ({kind})", self.name),
-            None => self.name.clone(),
+        self.shown_name().text()
+    }
+
+    /// The name and what it is.
+    fn shown_name(&self) -> Name {
+        let mut name = self.name.clone();
+        if let Some(kind) = self.kind {
+            name.main = format!("{}{} ({kind})", name.main, name.end);
+            name.end.clear();
         }
+        name
     }
 }
 
@@ -343,7 +406,8 @@ impl<R: Row> Delegate<R> {
         is_collapsed: bool,
         cx: &App,
     ) -> ListItem {
-        let label = path.last().map(Group::label).unwrap_or_default();
+        let name = path.last().map(Group::shown_name).unwrap_or_default();
+        let label = name.text();
         let icon = if is_collapsed {
             IconName::ChevronRight
         } else {
@@ -374,7 +438,7 @@ impl<R: Row> Delegate<R> {
                     .min_w_0()
                     .truncate()
                     .when(R::ENDS_MATTER, |name| name.text_ellipsis_start())
-                    .child(label),
+                    .child(name.render(cx)),
             )
             .child(size);
         let (list, depth, path) = (self.list.clone(), path.len() - 1, path.to_vec());
@@ -441,10 +505,9 @@ impl<R: Row> ListDelegate for Delegate<R> {
                 is_collapsed,
             } => return Some(self.render_group(index, path, *size, *is_collapsed, cx)),
         };
-        let short_name = match self.grouping {
-            Some(grouping) if depth > 0 => row.name_in_groups(grouping),
-            _ => row.text(0),
-        };
+        let short_name = row
+            .shown_name(self.grouping.filter(|_| depth > 0))
+            .render(cx);
         let mark = row.mark(self.store.read(cx), cx);
         let has_mark = mark.is_some();
         let name = h_flex().w_full().gap_2().children(mark).child(
@@ -928,7 +991,7 @@ mod tests {
         let path = |names: &str| {
             let names = names.split('/').filter(|name| !name.is_empty());
             let groups = names.map(|name| Group {
-                name: name.to_owned(),
+                name: Name::plain(name),
                 kind: Some("pod"),
             });
             groups.collect::<Vec<_>>()

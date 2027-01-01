@@ -9,8 +9,10 @@ use gpui_kit::{AnyElement, App, Entity, SharedString, TestSupportExt as _, div, 
 use tomis_engine::Target;
 use tomis_engine::compose::{Configuration, Project};
 use tomis_engine::model::Container;
+use tomis_engine::resources::name_parts;
 
 use super::facts;
+use super::list::Name;
 use super::resources::{uses_image, uses_network, uses_volume};
 use crate::format;
 use crate::stores::{EngineStore, Place, key};
@@ -18,7 +20,7 @@ use crate::stores::{EngineStore, Place, key};
 struct Row {
     /// `None` if the engine doesn't have it.
     target: Option<Target>,
-    name: String,
+    name: Name,
     note: String,
     /// The services that use it.
     services: BTreeSet<String>,
@@ -47,19 +49,19 @@ fn rows<T>(
         let (target, name, note) = describe(thing);
         Some(Row {
             target: Some(target),
-            name,
+            name: Name::plain(name),
             note,
             services,
         })
     });
     let mut rows: Vec<_> = rows.collect();
-    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    rows.sort_by_key(|row| row.name.text());
     rows
 }
 
 fn images(project: &Project, configuration: &Configuration, store: &EngineStore) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
-    let mut add = |target: Option<Target>, name: String, note: String, service: String| match rows
+    let mut add = |target: Option<Target>, name: Name, note: String, service: String| match rows
         .iter_mut()
         .find(|row| row.name == name)
     {
@@ -85,13 +87,13 @@ fn images(project: &Project, configuration: &Configuration, store: &EngineStore)
         match named.or(images.first()) {
             Some(image) => add(
                 Some(image.target()),
-                image.name(),
+                image.name_parts().into(),
                 format::size(image.size),
                 service(container),
             ),
             None => add(
                 None,
-                container.image.clone(),
+                name_parts(&container.image).into(),
                 String::new(),
                 service(container),
             ),
@@ -102,10 +104,15 @@ fn images(project: &Project, configuration: &Configuration, store: &EngineStore)
         if let Some(image) = &service.image
             && !is_created(&service.name)
         {
-            add(None, image.clone(), String::new(), service.name.clone());
+            add(
+                None,
+                name_parts(image).into(),
+                String::new(),
+                service.name.clone(),
+            );
         }
     }
-    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    rows.sort_by_key(|row| row.name.text());
     rows
 }
 
@@ -165,16 +172,23 @@ fn row(row: Row, store: &Entity<EngineStore>, cx: &App) -> impl IntoElement {
         [] => "Not in use".to_owned(),
         services => services.join(", "),
     };
-    let id = row.target.as_ref().map_or_else(|| row.name.clone(), key);
+    let name = row.name.text();
+    let id = row.target.as_ref().map_or_else(|| name.clone(), key);
     let muted = cx.theme().muted_foreground;
     h_flex()
         .id(SharedString::from(format!("resource-{id}")))
         .test_support()
-        .aria_label(row.name.clone())
+        .aria_label(name)
         .px_4()
         .py_1()
         .gap_3()
-        .child(div().flex_1().min_w_0().truncate().child(row.name))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(row.name.render(cx)),
+        )
         .child(
             div()
                 .flex_none()
