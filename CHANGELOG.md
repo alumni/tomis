@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 - 2027-01-02
 
 - The lists of containers, projects, images and so on are in the sidebar, next to its icons. What's selected has the rest of the window for its details, with only the terminals below.
 - A click on an icon in the sidebar shows its list, and another click hides it. The button for that in the status bar is gone.
