@@ -75,12 +75,12 @@
       "properties": {
         "collapsed": {
           "type": "boolean",
-          "description": "Whether the sidebar shows only icons.",
+          "description": "Whether the sidebar shows only its icons, without the list next to them.",
           "default": false
         },
         "icon_size": {
           "default": "normal",
-          "description": "How big the icons are when the sidebar is collapsed. Next to names\nthey're always normal.",
+          "description": "How big the icons in the sidebar are.",
           "allOf": [
             {
               "$ref": "#/definitions/IconSize"

@@ -171,6 +171,13 @@ impl Tour {
         self.step();
     }
 
+    /// Filters the images, as a long list only draws those in sight.
+    fn click_image(&mut self, name: &str) {
+        self.click("filter-images");
+        self.retype(name);
+        self.click_label(name);
+    }
+
     fn resize(&mut self, width: f32, height: f32) {
         self.update(|window, cx| {
             window.resize(size(px(width), px(height)));
@@ -326,7 +333,7 @@ fn resources() {
     let mut tour = Tour::start(Environment::current());
 
     tour.click_label("Images");
-    tour.click_label(&image);
+    tour.click_image(&image);
     tour.wait_for_label("Remove");
     tour.pause();
     tour.save("images");
@@ -558,7 +565,7 @@ fn create() {
 
     let mut tour = Tour::start(Environment::current());
     tour.click_label("Images");
-    tour.click_label(&image);
+    tour.click_image(&image);
     tour.click("run-image");
     tour.pause();
     tour.save("create-empty");
@@ -1045,7 +1052,7 @@ fn project_tabs() {
     });
 }
 
-/// Takes the pictures for the README. Only shows what it made itself, so the
+/// Takes the pictures for the README. Only shows what it made itself, and the
 /// names are plain; it fails if they're taken.
 fn readme() {
     let sandbox = Sandbox::new();
@@ -1104,6 +1111,9 @@ x-podman:
     let mut tour = Tour::start(Environment::current());
     tour.output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
     std::fs::create_dir_all(&tour.output).expect("create the folder");
+    // Whatever else there is, is nobody's business.
+    tour.click("filter-containers");
+    tour.retype("shop-");
     tour.click_label("shop-web");
     tour.click_label("Stats");
     let start = Instant::now();
@@ -1210,12 +1220,7 @@ fn with_fake_podman(folder: &Path) {
 }
 
 fn sidebar_width(tour: &mut Tour) -> gpui_kit::Pixels {
-    tour.update(|window, _| {
-        window.find_all_by_label("Containers")[0]
-            .bounds()
-            .size
-            .width
-    })
+    tour.update(|window, _| window.find("resize-sidebar").bounds().right())
 }
 
 /// Goes to each of these places in turn, counted from where the edge was.
@@ -1276,7 +1281,7 @@ fn settings() {
     assert!(saved().contains("\"icon_size\": \"small\""), "{}", saved());
 
     // On its way out the icons are normal for a moment, which doesn't count.
-    drag_sidebar(&mut tour, &[20., 220.]);
+    drag_sidebar(&mut tour, &[20., 300.]);
     let wide = sidebar_width(&mut tour);
     assert!(wide > usual);
     let expanded = saved();
@@ -1415,7 +1420,7 @@ fn sidebar(tour: &mut Tour) {
     let widest = width(tour);
     assert!(widest > first);
     tour.save("sidebar-wide");
-    drag(tour, &[-230.]);
+    drag(tour, &[-300.]);
     let least = width(tour);
     assert!(least < first && least > first / 2.);
     tour.save("sidebar-least");
@@ -1424,7 +1429,7 @@ fn sidebar(tour: &mut Tour) {
     assert!(wide > least && wide < widest);
 
     // Near the window's edge only the icons are left, and then they get small.
-    drag(tour, &[-140.]);
+    drag(tour, &[-200.]);
     let narrow = width(tour);
     assert!(narrow < least / 2.);
     tour.save("sidebar-icons");
@@ -1450,7 +1455,7 @@ fn sidebar(tour: &mut Tour) {
     // The same way back.
     drag(tour, &[20.]);
     assert_eq!(width(tour), narrow);
-    drag(tour, &[70.]);
+    drag(tour, &[130.]);
     assert_eq!(width(tour), least);
     // It can change its mind.
     drag(tour, &[-1000., 0.]);
@@ -1459,14 +1464,77 @@ fn sidebar(tour: &mut Tour) {
     tour.click("toggle-sidebar");
     tour.pause();
     assert_eq!(width(tour), narrow);
-    tour.click_label("Images");
-    tour.wait_for("the images", |window, _| {
-        window.try_find("pull-image").is_some()
+
+    // An icon brings the list back, and the same one again hides it.
+    for (icon, expected) in [
+        ("Images", least),
+        ("Containers", least),
+        ("Containers", narrow),
+        ("Containers", least),
+    ] {
+        tour.click_label(icon);
+        tour.pause();
+        assert_eq!(width(tour), expected);
+        tour.update(|window, _| {
+            let has_list = window.try_find("sidebar-list").is_some();
+            assert_eq!(has_list, expected == least);
+            let has_images = window.try_find("pull-image").is_some();
+            assert_eq!(has_images, icon == "Images");
+        });
+    }
+}
+
+/// Sorts the list with one of these selected, which stays selected.
+fn sort(tour: &mut Tour, first: &str, last: &str) {
+    let top = |tour: &mut Tour, name: &str| {
+        tour.update(|window, _| window.find_all_by_label(name)[0].bounds().top())
+    };
+    tour.update(|window, _| {
+        let hint = "Select a container to see its details";
+        assert_eq!(window.find_all_by_label(hint).len(), 1);
     });
-    tour.click_label("Containers");
-    tour.click("toggle-sidebar");
+    tour.click_label(last);
+    tour.wait_for_label("Copy the full ID");
+    for (choice, is_reversed) in [("Name", false), ("Name", true), ("Usual order", false)] {
+        tour.click("sort");
+        tour.pause();
+        tour.save("sort");
+        tour.click_label(choice);
+        tour.pause();
+        if choice == "Name" {
+            assert_eq!(top(tour, first) > top(tour, last), is_reversed);
+        }
+        tour.update(|window, _| {
+            assert_eq!(window.find_all_by_label(last)[0].selected(), Some(true));
+            assert_eq!(window.find_all_by_label(first)[0].selected(), Some(false));
+        });
+    }
+    // Neither does Escape change what's selected, but the arrow keys do.
+    tour.click_label(last);
+    for (key, is_selected) in [("escape", true), ("down", false), ("up", true)] {
+        tour.update(|window, cx| window.press(key, cx));
+        tour.pause();
+        tour.update(|window, _| {
+            let row = &window.find_all_by_label(last)[0];
+            assert_eq!(row.selected(), Some(is_selected), "after {key}");
+        });
+    }
+    // The other mouse button leads to what can be done with any of them.
+    tour.update(|window, cx| {
+        let row = window.find_all_by_label(first)[0].bounds().center();
+        window.pointer_down(row, MouseButton::Right, cx);
+        window.pointer_up(row, MouseButton::Right, cx);
+    });
+    // It was never started, unlike the one that's selected.
+    tour.wait_for_label("Start");
+    tour.save("row-menu");
+    tour.update(|window, cx| window.press("escape", cx));
     tour.pause();
-    assert_eq!(width(tour), least);
+    tour.click("close-panel");
+    tour.wait_for("the hint", |window, _| window.try_find("hint").is_some());
+    tour.update(|window, _| {
+        assert_eq!(window.find_all_by_label(last)[0].selected(), Some(false));
+    });
 }
 
 fn containers() {
@@ -1485,6 +1553,7 @@ fn containers() {
     // A container started while the app is open shows up by itself.
     sandbox.run("late", None);
     tour.wait_for_label(&sandbox.name("late"));
+    sort(&mut tour, &created_name, &web_name);
 
     // The filter leaves only what matches.
     tour.click("filter-containers");
@@ -1551,7 +1620,7 @@ fn containers() {
         };
         window.press(copy, cx);
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied.as_deref(), Some("67\n68\n69\n70\n71"));
+        assert_eq!(copied.as_deref(), Some("52\n53\n54\n55\n56"));
     });
 
     // The shell wrote a file there.

@@ -1,4 +1,5 @@
-//! Images, volumes and networks: their lists, and a panel for the selected one.
+//! Images, volumes and networks: their lists, and the details of the
+//! selected one.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -25,11 +26,10 @@ use tomis_engine::model::Container;
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Details, Target};
 
-use super::containers::split;
 use super::contents::{Contents, Owner};
 use super::files::FilesView;
 use super::layers::LayersView;
-use super::list::{List, Row, Selected, compare_text};
+use super::list::{List, Row, Selected, compare_text, tool};
 use super::{create, facts, pulls};
 use crate::stores::{EngineStore, Notice, Place, key};
 use crate::{format, runtime};
@@ -80,8 +80,6 @@ pub fn uses_network(container: &Container, network: &Network) -> bool {
 
 /// What the sections for images, volumes and networks differ in.
 pub trait Resource: Row {
-    /// What one is called, such as "image".
-    const ONE: &'static str;
     /// What removing one means.
     const WARNING: &'static str;
     /// Offers to include what's `Unused::Named` when clearing up.
@@ -115,14 +113,11 @@ pub trait Resource: Row {
 }
 
 impl Row for Used<Image> {
+    const ONE: &'static str = "image";
     const TITLE: &'static str = "Images";
-    const COLUMNS: &'static [(&'static str, f32)] = &[
-        ("Name", 380.),
-        ("Size", 100.),
-        ("Created", 130.),
-        ("Used by", 240.),
-    ];
-    const WIDEST: usize = 0;
+    const COLUMNS: &'static [&'static str] = &["Name", "Size", "Created", "Used by"];
+    // It's the version, and the start is often the same registry.
+    const ENDS_MATTER: bool = true;
 
     fn all(store: &EngineStore) -> Vec<Self> {
         Self::list(store.images(), store, uses_image)
@@ -139,6 +134,11 @@ impl Row for Used<Image> {
             2 => format::ago(self.item.created, format::now()).into(),
             _ => self.by_text(),
         }
+    }
+
+    fn summary(&self) -> Vec<SharedString> {
+        let used = if self.by.is_empty() { "" } else { "In use" };
+        vec![self.text(1), self.text(2), used.into()]
     }
 
     fn compare(&self, other: &Self, column: usize) -> Ordering {
@@ -175,7 +175,6 @@ impl Row for Used<Image> {
 }
 
 impl Resource for Used<Image> {
-    const ONE: &'static str = "image";
     const WARNING: &'static str = "To use it again, you'll have to pull or build it again. Another name for the same \
          image keeps working.";
     const INCLUDE_NAMED: &'static str = "Also remove images that have a name";
@@ -231,14 +230,9 @@ fn run(image: &Image, store: &Entity<EngineStore>, window: &mut Window, cx: &mut
 }
 
 impl Row for Used<Volume> {
+    const ONE: &'static str = "volume";
     const TITLE: &'static str = "Volumes";
-    const COLUMNS: &'static [(&'static str, f32)] = &[
-        ("Name", 360.),
-        ("Project", 130.),
-        ("Created", 160.),
-        ("Used by", 220.),
-    ];
-    const WIDEST: usize = 0;
+    const COLUMNS: &'static [&'static str] = &["Name", "Project", "Created", "Used by"];
 
     fn all(store: &EngineStore) -> Vec<Self> {
         Self::list(store.volumes(), store, uses_volume)
@@ -255,6 +249,15 @@ impl Row for Used<Volume> {
             2 => format::local(&self.item.created).into(),
             _ => self.by_text(),
         }
+    }
+
+    fn summary(&self) -> Vec<SharedString> {
+        let used = if self.by.is_empty() {
+            "Unused".into()
+        } else {
+            self.by_text()
+        };
+        vec![self.text(1), used]
     }
 
     fn compare(&self, other: &Self, column: usize) -> Ordering {
@@ -276,7 +279,6 @@ impl Row for Used<Volume> {
 }
 
 impl Resource for Used<Volume> {
-    const ONE: &'static str = "volume";
     const WARNING: &'static str = "Everything stored in it is deleted for good.";
     const INCLUDE_NAMED: &'static str = "Also remove volumes that have a name, with their data";
 
@@ -298,14 +300,9 @@ impl Resource for Used<Volume> {
 }
 
 impl Row for Used<Network> {
+    const ONE: &'static str = "network";
     const TITLE: &'static str = "Networks";
-    const COLUMNS: &'static [(&'static str, f32)] = &[
-        ("Name", 300.),
-        ("Driver", 100.),
-        ("Subnet", 180.),
-        ("Used by", 280.),
-    ];
-    const WIDEST: usize = 0;
+    const COLUMNS: &'static [&'static str] = &["Name", "Driver", "Subnet", "Used by"];
 
     fn all(store: &EngineStore) -> Vec<Self> {
         Self::list(store.networks(), store, uses_network)
@@ -322,6 +319,10 @@ impl Row for Used<Network> {
             2 => self.item.subnets.join(", ").into(),
             _ => self.by_text(),
         }
+    }
+
+    fn summary(&self) -> Vec<SharedString> {
+        vec![self.text(1), self.text(2)]
     }
 
     fn compare(&self, other: &Self, column: usize) -> Ordering {
@@ -346,7 +347,6 @@ impl Row for Used<Network> {
 }
 
 impl Resource for Used<Network> {
-    const ONE: &'static str = "network";
     const WARNING: &'static str = "No container uses it.";
 
     fn target(&self) -> Target {
@@ -502,11 +502,10 @@ impl<R: Resource> ResourceView<R> {
                 .with_tools(move |_, cx| {
                     let (unnamed, named) = unused::<R>(tools.read(cx));
                     let store = tools.clone();
-                    let bar = R::add_tools(h_flex().gap_2(), &tools);
+                    let bar = R::add_tools(h_flex().gap_1(), &tools);
+                    let label = format!("Remove unused {}…", R::TITLE.to_lowercase());
                     bar.child(
-                        Button::new("remove-unused")
-                            .label("Remove unused…")
-                            .small()
+                        tool("remove-unused", IconName::BrushCleaning, label)
                             .disabled(unnamed.is_empty() && named.is_empty())
                             .on_click(move |_, window, cx| {
                                 confirm_remove_unused::<R>(&store, window, cx);
@@ -536,6 +535,11 @@ impl<R: Resource> ResourceView<R> {
             panel: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// What's to choose from, for the sidebar.
+    pub fn list(&self) -> Entity<List<R>> {
+        self.list.clone()
     }
 
     /// Selects one that was asked for elsewhere, unless it's of another kind.
@@ -593,13 +597,11 @@ impl<R: Resource> ResourceView<R> {
 }
 
 impl<R: Resource> Render for ResourceView<R> {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let panel = self.panel.as_ref();
-        split(
-            R::TITLE,
-            self.list.clone().into_any_element(),
-            panel.map(|(panel, _)| panel.clone().into_any_element()),
-        )
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match &self.panel {
+            Some((panel, _)) => panel.clone().into_any_element(),
+            None => self.list.read(cx).hint(cx),
+        }
     }
 }
 

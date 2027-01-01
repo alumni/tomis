@@ -259,7 +259,7 @@ impl ContainerPanel {
                     .accessibility_label("More actions")
                     .ghost()
                     .small()
-                    .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, cx| {
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                         container_actions::add_to_menu(menu, MENU, &container, &store, cx)
                     }),
             )

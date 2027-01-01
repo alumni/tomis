@@ -83,13 +83,14 @@ impl Default for PanelState {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SidebarState {
-    /// How wide the sidebar is when it's expanded, in pixels.
+    /// How wide the sidebar is when it's expanded, in pixels. That's its icons
+    /// and the list.
     pub width: u16,
 }
 
 impl Default for SidebarState {
     fn default() -> Self {
-        Self { width: 200 }
+        Self { width: 300 }
     }
 }
 

@@ -37,15 +37,15 @@ use crate::stores::{Connection, EngineStore, Notice, Place, Updates};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Wide enough for the longest name, and never more than half the window.
-const SIDEBAR_WIDTHS: (Pixels, Pixels) = (px(150.), px(360.));
+/// How wide the sidebar can be with a list in it.
+const SIDEBAR_WIDTHS: (Pixels, Pixels) = (px(240.), px(480.));
 
 /// Room for a few lines of a terminal, and more than any window is high.
 const PANEL_HEIGHTS: (Pixels, Pixels) = (px(120.), px(4000.));
 
 /// Dragged to less than this, the sidebar shows only its icons. It's halfway
 /// between them and the least width.
-const NAMES_FROM: Pixels = px(100.);
+const LIST_FROM: Pixels = px(144.);
 
 /// Dragged to less than this, the icons get small as well.
 const NORMAL_ICONS_FROM: Pixels = px(42.);
@@ -64,6 +64,15 @@ impl Render for SidebarEdge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
     }
+}
+
+/// How wide the sidebar can be in this window, where the details need room too.
+fn sidebar_widths(window: &Window) -> (Pixels, Pixels) {
+    let (least, most) = SIDEBAR_WIDTHS;
+    (
+        least,
+        most.min(window.viewport_size().width / 2.).max(least),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -377,6 +386,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Goes to a section and shows its list, or hides the list if it's there
+    /// already.
+    fn pick_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        let is_same = std::mem::replace(&mut self.section, section) == section;
+        if is_same || self.settings.sidebar.collapsed {
+            self.toggle_sidebar(window, cx);
+        }
+        cx.notify();
+    }
+
     /// The folder of what the user is looking at, for a terminal to start in.
     fn terminal_folder(&self, cx: &App) -> Option<PathBuf> {
         match self.section {
@@ -422,7 +441,6 @@ impl Workspace {
         let panel = PanelState {
             height: f32::from(height.round().clamp(least, most)) as u16,
         };
-        // The list above it can be dragged as well, which changes nothing here.
         if self.is_panel_open && panel != self.panel_state {
             self.panel_state = panel;
             // At worst it has the earlier height at the next start.
@@ -509,18 +527,19 @@ impl Workspace {
             .filter(|(section, ..)| section.is_offered(store))
             .collect();
         let settings = self.settings.sidebar;
-        let is_small = settings.collapsed && settings.icon_size == IconSize::Small;
-        let (least, most) = SIDEBAR_WIDTHS;
+        let is_small = settings.icon_size == IconSize::Small;
+        let (least, most) = sidebar_widths(window);
         // The file can say anything.
         let width = px(self.sidebar_state.width.into()).clamp(least, most);
         let icon_size = if is_small { px(16.) } else { px(20.) };
-        // More would squeeze an icon when it's alone.
-        let padding = match (settings.collapsed, is_small) {
-            (false, _) => px(8.),
-            (true, false) => px(4.),
-            (true, true) => px(3.),
+        let icons_width = if is_small {
+            SMALL_ICONS_WIDTH
+        } else {
+            COLLAPSED_WIDTH
         };
-        // The names become tooltips when only the icons are left.
+        // More would squeeze the icon.
+        let padding = if is_small { px(3.) } else { px(4.) };
+        // The names are in the tooltips.
         let item = |label: &'static str, icon: IconName| {
             SidebarMenuItem::new(label)
                 .icon(Icon::new(icon).size(icon_size))
@@ -534,29 +553,24 @@ impl Workspace {
                 item("Settings", IconName::Settings)
                     .on_click(move |_, window, cx| settings::open(&workspace, window, cx)),
             )
-            .collapsed(settings.collapsed)
+            .collapsed(true)
             .render("sidebar-footer-menu", window, cx)
             .into_any_element();
         let footer = div()
             .w_full()
-            .pt(if settings.collapsed { px(8.) } else { px(12.) })
+            .pt_2()
             .border_t_1()
             .border_color(cx.theme().sidebar_border)
             .child(footer);
-        // It moves gradually to a new width unless its ID is new as well. That
-        // suits the button, but would trail behind the mouse.
-        let id = ("sidebar", f32::from(width) as usize);
-        let sidebar = Sidebar::new(id)
-            .collapsed(settings.collapsed)
-            .w(width)
+        let icons = Sidebar::new("sidebar")
+            .collapsed(true)
             .when(is_small, |this| this.max_w(SMALL_ICONS_WIDTH))
             .child(SidebarMenu::new().children(sections.into_iter().map(
                 |(section, label, icon)| {
                     item(label, icon)
                         .active(self.section == section)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.section = section;
-                            cx.notify();
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pick_section(section, window, cx);
                         }))
                 },
             )))
@@ -577,8 +591,23 @@ impl Workspace {
                     .when(is_small, |this| {
                         this.mr(SMALL_ICONS_WIDTH - COLLAPSED_WIDTH)
                     })
-                    .child(sidebar),
+                    .child(icons),
             )
+            .when(!settings.collapsed, |this| {
+                this.child(
+                    div()
+                        .id("sidebar-list")
+                        .test_support()
+                        .flex_none()
+                        .w(width - icons_width)
+                        .h_full()
+                        .bg(cx.theme().sidebar)
+                        .text_color(cx.theme().sidebar_foreground)
+                        .border_r_1()
+                        .border_color(cx.theme().sidebar_border)
+                        .child(self.list(cx)),
+                )
+            })
             .child(
                 resize_handle("resize-sidebar", Axis::Horizontal)
                     .inside(HandleEdge::Trailing)
@@ -604,7 +633,7 @@ impl Workspace {
                     // The button brings back what there was before, not what
                     // the drag only passed on its way.
                     let before = *drag.drag(cx);
-                    if width < NAMES_FROM {
+                    if width < LIST_FROM {
                         this.settings.sidebar = SidebarSettings {
                             collapsed: true,
                             icon_size: if width < NORMAL_ICONS_FROM {
@@ -628,6 +657,20 @@ impl Workspace {
             )
     }
 
+    /// What there is in the current section.
+    fn list(&self, cx: &App) -> AnyElement {
+        match self.section {
+            Section::Containers => self.containers.read(cx).list().into_any_element(),
+            Section::Images => self.images.read(cx).list().into_any_element(),
+            Section::Volumes => self.volumes.read(cx).list().into_any_element(),
+            Section::Networks => self.networks.read(cx).list().into_any_element(),
+            Section::Projects => self.projects.read(cx).list().into_any_element(),
+            Section::Pods => self.pods.read(cx).list().into_any_element(),
+            Section::Machines => self.machines.read(cx).list().into_any_element(),
+        }
+    }
+
+    /// The details of what's selected there.
     fn content(&self) -> AnyElement {
         match self.section {
             Section::Containers => self.containers.clone().into_any_element(),

@@ -1,28 +1,24 @@
-//! The list of containers, and the panel of the selected one.
+//! The list of containers, and the details of the selected one.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, Hsla, Render, SharedString, Subscription, Window, div, px,
+    AnyElement, App, Context, Entity, Hsla, Render, SharedString, Subscription, Window, div,
 };
 use tomis_engine::model::{Container, ContainerState};
 use tomis_engine::{ContainerAction, Endpoint, Engine};
 
 use super::container_panel::{Closed, ContainerPanel};
-use super::list::{List, Row, Selected, compare_text};
+use super::list::{List, Row, Selected, compare_text, tool};
 use super::{container_actions, create};
 use crate::format;
 use crate::stores::{ContainerTab, EngineStore, Notice, Place};
-
-const STATE: usize = 1;
 
 const MENU: &[ContainerAction] = &[
     ContainerAction::Start,
@@ -34,15 +30,9 @@ const MENU: &[ContainerAction] = &[
 ];
 
 impl Row for Container {
+    const ONE: &'static str = "container";
     const TITLE: &'static str = "Containers";
-    const COLUMNS: &'static [(&'static str, f32)] = &[
-        ("Name", 210.),
-        ("State", 190.),
-        ("Image", 240.),
-        ("Ports", 130.),
-        ("Created", 120.),
-    ];
-    const WIDEST: usize = 2;
+    const COLUMNS: &'static [&'static str] = &["Name", "State", "Image", "Ports", "Created"];
 
     fn all(store: &EngineStore) -> Vec<Self> {
         store.containers().to_vec()
@@ -55,17 +45,23 @@ impl Row for Container {
     fn text(&self, column: usize) -> SharedString {
         match column {
             0 => self.name.clone().into(),
-            STATE => state_text(self),
+            1 => state_text(self),
             2 => self.image.clone().into(),
             3 => self.ports_label().into(),
             _ => format::ago(self.created, format::now()).into(),
         }
     }
 
+    fn summary(&self) -> Vec<SharedString> {
+        // There's no room for where the image is from.
+        let image = self.image.rsplit('/').next().unwrap_or_default();
+        vec![self.text(1), image.to_owned().into()]
+    }
+
     fn compare(&self, other: &Self, column: usize) -> Ordering {
         match column {
             0 => Ordering::Equal,
-            STATE => self.state.cmp(&other.state),
+            1 => self.state.cmp(&other.state),
             2 => compare_text(&self.image, &other.image),
             3 => self.ports.cmp(&other.ports),
             _ => self.default_order(other),
@@ -89,8 +85,8 @@ impl Row for Container {
         ]
     }
 
-    fn mark(&self, column: usize, store: &EngineStore, cx: &App) -> Option<AnyElement> {
-        (column == STATE).then(|| state_mark(self, store, cx).into_any_element())
+    fn mark(&self, store: &EngineStore, cx: &App) -> Option<AnyElement> {
+        Some(state_mark(self, store, cx).into_any_element())
     }
 }
 
@@ -162,10 +158,7 @@ impl ContainersView {
         let list = cx.new(|cx| {
             List::new(store.clone(), window, cx).with_tools(move |_, cx| {
                 let store = tools.clone();
-                Button::new("new-container")
-                    .label("New…")
-                    .icon(IconName::Plus)
-                    .small()
+                tool("new-container", IconName::Plus, "New container…")
                     .disabled(tools.read(cx).engine().is_none())
                     .on_click(move |_, window, cx| create::open(&store, None, window, cx))
                     .into_any_element()
@@ -193,6 +186,11 @@ impl ContainersView {
             panels: HashMap::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// What's to choose from, for the sidebar.
+    pub fn list(&self) -> Entity<List<Container>> {
+        self.list.clone()
     }
 
     /// Lets go of the panels whose containers are gone.
@@ -264,29 +262,11 @@ impl ContainersView {
 }
 
 impl Render for ContainersView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = self.selected.as_ref().and_then(|id| self.panels.get(id));
-        split(
-            "containers",
-            self.list.clone().into_any_element(),
-            panel.map(|(panel, _)| panel.clone().into_any_element()),
-        )
+        match panel {
+            Some((panel, _)) => panel.clone().into_any_element(),
+            None => self.list.read(cx).hint(cx),
+        }
     }
-}
-
-/// A list with a panel below it that can be resized.
-pub fn split(id: &'static str, list: AnyElement, panel: Option<AnyElement>) -> impl IntoElement {
-    v_resizable(id)
-        .child(
-            resizable_panel()
-                .size_range(px(140.)..px(4000.))
-                .child(list),
-        )
-        .child(
-            resizable_panel()
-                .size(px(380.))
-                .size_range(px(180.)..px(4000.))
-                .visible(panel.is_some())
-                .children(panel),
-        )
 }

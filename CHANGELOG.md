@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The lists of containers, projects, images and so on are in the sidebar, next to its icons. What's selected has the rest of the window for its details, with only the terminals below.
+- A click on an icon in the sidebar shows its list, and another click hides it.
+- Each row of a list has the name and, below it, what's most worth knowing. A menu above the list sorts it.
+- The `icon_size` setting also applies while the sidebar is expanded.
 - The version is in the title bar, next to the name, instead of in the status bar.
 - If there's a newer version, the status bar says so next to the icon that opens its page.
 

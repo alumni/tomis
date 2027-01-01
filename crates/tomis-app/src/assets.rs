@@ -10,8 +10,10 @@ gpui_kit::assets::icon_assets!(
     [
         ArrowDown,
         ArrowUp,
+        ArrowUpDown,
         Box,
         Boxes,
+        BrushCleaning,
         CircleArrowUp,
         Container,
         Download,

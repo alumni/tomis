@@ -352,7 +352,7 @@ impl ProjectPanel {
             .accessibility_label("More actions")
             .ghost()
             .small()
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, cx| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 actions::add_to_menu(menu, more_actions(&project, &store, cx))
             })
             .into_any_element()

@@ -1,9 +1,9 @@
-//! Podman machines: the list, and a panel for the selected one.
+//! Podman machines: the list, and the details of the selected one.
 
 use std::cmp::Ordering;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant};
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -17,8 +17,7 @@ use gpui_kit::{
 use tomis_engine::machine::{Machine, MachineAction, MachineDraft, MachineField, MachineState};
 
 use super::actions::{self, Action};
-use super::containers::split;
-use super::list::{List, Row, Selected};
+use super::list::{List, Row, Selected, tool};
 use super::output::OutputView;
 use super::projects::close_button;
 use super::{facts, group};
@@ -28,15 +27,9 @@ use crate::stores::{EngineStore, machine_key};
 const DEFAULT_NAME: &str = "podman-machine-default";
 
 impl Row for Machine {
+    const ONE: &'static str = "machine";
     const TITLE: &'static str = "Machines";
-    const COLUMNS: &'static [(&'static str, f32)] = &[
-        ("Name", 280.),
-        ("State", 120.),
-        ("CPUs", 80.),
-        ("Memory", 110.),
-        ("Disk", 110.),
-    ];
-    const WIDEST: usize = 0;
+    const COLUMNS: &'static [&'static str] = &["Name", "State", "CPUs", "Memory", "Disk"];
 
     fn all(store: &EngineStore) -> Vec<Self> {
         store.machines().unwrap_or_default().to_vec()
@@ -58,6 +51,14 @@ impl Row for Machine {
             3 => format::gibibytes(self.memory).into(),
             _ => format::gibibytes(self.disk).into(),
         }
+    }
+
+    fn summary(&self) -> Vec<SharedString> {
+        let cpus = match self.cpus {
+            1 => "1 CPU".to_owned(),
+            cpus => format!("{cpus} CPUs"),
+        };
+        vec![self.text(1), cpus.into(), self.text(3)]
     }
 
     fn compare(&self, other: &Self, column: usize) -> Ordering {
@@ -152,10 +153,7 @@ impl MachinesView {
         let list = cx.new(|cx| {
             List::new(store.clone(), window, cx).with_tools(move |_, _| {
                 let this = this.clone();
-                Button::new("new-machine")
-                    .label("New…")
-                    .icon(IconName::Plus)
-                    .small()
+                tool("new-machine", IconName::Plus, "New machine…")
                     .on_click(move |_, window, cx| ask_for_machine(&this, window, cx))
                     .into_any_element()
             })
@@ -189,6 +187,11 @@ impl MachinesView {
             is_listed: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// What's to choose from, for the sidebar.
+    pub fn list(&self) -> Entity<List<Machine>> {
+        self.list.clone()
     }
 
     fn machine(&self, cx: &App) -> Option<Machine> {
@@ -255,8 +258,10 @@ impl MachinesView {
 
 impl Render for MachinesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = self.selected.clone().map(|name| self.panel(&name, cx));
-        split("machines", self.list.clone().into_any_element(), panel)
+        match self.selected.clone() {
+            Some(name) => self.panel(&name, cx),
+            None => self.list.read(cx).hint(cx),
+        }
     }
 }
 

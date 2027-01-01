@@ -69,10 +69,9 @@ pub struct FontSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SidebarSettings {
-    /// Whether the sidebar shows only icons.
+    /// Whether the sidebar shows only its icons, without the list next to them.
     pub collapsed: bool,
-    /// How big the icons are when the sidebar is collapsed. Next to names
-    /// they're always normal.
+    /// How big the icons in the sidebar are.
     pub icon_size: IconSize,
 }
 

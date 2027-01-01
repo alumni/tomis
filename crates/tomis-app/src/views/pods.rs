@@ -1,4 +1,4 @@
-//! Podman's pods: the list, and a panel for the selected one.
+//! Podman's pods: the list, and the details of the selected one.
 
 use std::cmp::Ordering;
 
@@ -12,7 +12,6 @@ use tomis_engine::ContainerAction;
 use tomis_engine::pods::Pod;
 
 use super::actions::{self, Action};
-use super::containers::split;
 use super::list::{List, Row, Selected};
 use super::projects::close_button;
 use super::{container_actions, facts, group};
@@ -20,14 +19,9 @@ use crate::format;
 use crate::stores::EngineStore;
 
 impl Row for Pod {
+    const ONE: &'static str = "pod";
     const TITLE: &'static str = "Pods";
-    const COLUMNS: &'static [(&'static str, f32)] = &[
-        ("Name", 220.),
-        ("State", 140.),
-        ("Containers", 320.),
-        ("Created", 130.),
-    ];
-    const WIDEST: usize = 2;
+    const COLUMNS: &'static [&'static str] = &["Name", "State", "Containers", "Created"];
 
     fn all(store: &EngineStore) -> Vec<Self> {
         store.pods().to_vec()
@@ -44,6 +38,10 @@ impl Row for Pod {
             2 => names(self).join(", ").into(),
             _ => format::ago(self.created, format::now()).into(),
         }
+    }
+
+    fn summary(&self) -> Vec<SharedString> {
+        vec![self.text(1), self.text(2)]
     }
 
     fn compare(&self, other: &Self, column: usize) -> Ordering {
@@ -162,6 +160,11 @@ impl PodsView {
         }
     }
 
+    /// What's to choose from, for the sidebar.
+    pub fn list(&self) -> Entity<List<Pod>> {
+        self.list.clone()
+    }
+
     fn pod(&self, cx: &App) -> Option<Pod> {
         let id = self.selected.as_ref()?;
         let mut pods = self.store.read(cx).pods().iter();
@@ -214,7 +217,9 @@ impl PodsView {
 
 impl Render for PodsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = self.pod(cx).map(|pod| self.panel(&pod, cx));
-        split("pods", self.list.clone().into_any_element(), panel)
+        match self.pod(cx) {
+            Some(pod) => self.panel(&pod, cx),
+            None => self.list.read(cx).hint(cx),
+        }
     }
 }

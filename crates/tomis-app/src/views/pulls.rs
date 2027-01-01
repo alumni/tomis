@@ -10,15 +10,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Focusable as _, SharedString, Window, div, px};
 use tomis_engine::pull::Layer;
 
+use super::list::tool;
 use crate::format;
 use crate::stores::{EngineStore, Pull};
 
 pub fn button(store: &Entity<EngineStore>) -> impl IntoElement + use<> {
     let store = store.clone();
-    Button::new("pull-image")
-        .label("Pull…")
-        .icon(IconName::Download)
-        .small()
+    tool("pull-image", IconName::Download, "Pull an image…")
         .on_click(move |_, window, cx| ask(&store, window, cx))
 }
 
@@ -90,34 +88,39 @@ fn row(pull: &Pull, store: &Entity<EngineStore>, cx: &App) -> impl IntoElement +
     };
     let label = if failed { "Dismiss" } else { "Stop" };
     v_flex()
-        .px_4()
+        .px_3()
         .py_2()
-        .gap_2()
+        .gap_1()
         .text_sm()
         .child(
             h_flex()
-                .gap_3()
-                .child(div().flex_none().child(pull.reference.clone()))
+                .gap_2()
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_color(if failed {
-                            cx.theme().danger
-                        } else {
-                            cx.theme().muted_foreground
-                        })
-                        .child(status),
+                        .truncate()
+                        .child(pull.reference.clone()),
                 )
                 .child(
                     Button::new(("end-pull", id))
                         .label(label)
                         .ghost()
-                        .small()
+                        .xsmall()
                         .on_click(move |_, _, cx| {
                             store.update(cx, |store, cx| store.end_pull(id, cx));
                         }),
                 ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(if failed {
+                    cx.theme().danger
+                } else {
+                    cx.theme().muted_foreground
+                })
+                .child(status),
         )
         .when(!failed, |row| {
             row.child(Progress::new(("pull", id)).value(progress.fraction() * 100.))
@@ -139,16 +142,26 @@ fn layer_row(layer: &Layer, cx: &App) -> impl IntoElement + use<> {
         _ => String::new(),
     };
     h_flex()
-        .gap_3()
+        .gap_2()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .child(
             div()
                 .flex_none()
-                .w(px(110.))
+                .w(px(90.))
+                .truncate()
                 .font_family(cx.theme().mono_font_family.clone())
                 .child(layer.id.clone()),
         )
-        .child(div().flex_none().w(px(140.)).child(layer.status.clone()))
-        .child(amount)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(if amount.is_empty() {
+                    layer.status.clone()
+                } else {
+                    amount
+                }),
+        )
 }

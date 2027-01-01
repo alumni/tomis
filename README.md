@@ -84,7 +84,7 @@ There's no file until something has changed. These are the usual settings:
   },
   "sidebar": {
     "collapsed": false,
-    // When it's collapsed. The other one is "small".
+    // Or "small".
     "icon_size": "normal"
   },
   // Or "light" or "dark".

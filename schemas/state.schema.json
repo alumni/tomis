@@ -13,7 +13,7 @@
     },
     "sidebar": {
       "default": {
-        "width": 200
+        "width": 300
       },
       "allOf": [
         {
@@ -65,10 +65,10 @@
       "properties": {
         "width": {
           "type": "integer",
-          "default": 200,
+          "default": 300,
           "minimum": 0,
           "maximum": 65535,
-          "description": "How wide the sidebar is when it's expanded, in pixels."
+          "description": "How wide the sidebar is when it's expanded, in pixels. That's its icons\nand the list."
         }
       },
       "additionalProperties": false

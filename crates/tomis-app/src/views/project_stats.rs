@@ -3,12 +3,17 @@
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Div, Entity, Render, SharedString, Subscription, Window, div, px};
+use gpui_kit::{
+    App, Context, Div, Entity, Pixels, Render, SharedString, Subscription, Window, div, px,
+};
 use tomis_engine::Engine;
 use tomis_engine::stats::{Rates, Usage};
 
 use super::facts;
 use super::stats::{UsageFeed, bytes, percent, speed};
+
+/// Room for all columns. In a small window they can be scrolled to.
+const LEAST_WIDTH: Pixels = px(720.);
 
 const COLUMNS: [&str; 6] = [
     "CPU",
@@ -110,7 +115,7 @@ fn row(name: SharedString, cells: impl IntoIterator<Item = SharedString>) -> Div
         // Numbers are easier to compare when they end in the same place.
         div()
             .w(px(92.))
-            .min_w(px(56.))
+            .flex_none()
             .truncate()
             .text_right()
             .child(cell)
@@ -143,12 +148,10 @@ impl Render for ProjectStats {
                 .child(row(measured.label.clone(), cells))
                 .children(error.map(|error| facts::error(error, app)))
         });
-        v_flex()
-            .id("project-stats")
-            .size_full()
+        let table = v_flex()
+            .min_w(LEAST_WIDTH)
             .py_2()
             .text_sm()
-            .overflow_y_scrollbar()
             .child(row("Service".into(), COLUMNS.map(SharedString::from)).text_color(muted))
             .children(rows)
             .child(
@@ -156,7 +159,12 @@ impl Render for ProjectStats {
                     .border_t_1()
                     .border_color(app.theme().border)
                     .font_semibold(),
-            )
+            );
+        div()
+            .id("project-stats")
+            .size_full()
+            .overflow_scrollbar()
+            .child(table)
             .into_any_element()
     }
 }

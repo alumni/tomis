@@ -15,17 +15,15 @@ use tomis_engine::compose::{Project, Source};
 use tomis_engine::{Endpoint, Engine};
 
 use super::actions;
-use super::containers::split;
-use super::list::{List, Row, Selected, compare_text};
+use super::list::{List, Row, Selected, compare_text, tool};
 use super::project_actions::{more_actions, project_actions};
 use super::project_panel::{Closed, ProjectPanel};
 use crate::stores::{EngineStore, has_same_files, project_key};
 
 impl Row for Project {
+    const ONE: &'static str = "project";
     const TITLE: &'static str = "Projects";
-    const COLUMNS: &'static [(&'static str, f32)] =
-        &[("Name", 220.), ("State", 170.), ("Files", 420.)];
-    const WIDEST: usize = 2;
+    const COLUMNS: &'static [&'static str] = &["Name", "State", "Files"];
 
     fn all(store: &EngineStore) -> Vec<Self> {
         store.projects()
@@ -41,6 +39,12 @@ impl Row for Project {
             1 => state(self).into(),
             _ => files(self).into(),
         }
+    }
+
+    fn summary(&self) -> Vec<SharedString> {
+        let source = self.source.as_ref();
+        let folder = source.map(|source| source.folder.display().to_string());
+        vec![self.text(1), folder.unwrap_or_default().into()]
     }
 
     fn compare(&self, other: &Self, column: usize) -> Ordering {
@@ -106,10 +110,7 @@ impl ProjectsView {
         let list = cx.new(|cx| {
             List::new(store.clone(), window, cx).with_tools(move |_, cx| {
                 let this = this.clone();
-                Button::new("open-project")
-                    .label("Open…")
-                    .icon(IconName::FolderOpen)
-                    .small()
+                tool("open-project", IconName::FolderOpen, "Open a project…")
                     .disabled(tools.read(cx).engine().is_none())
                     .on_click(move |_, window, cx| {
                         this.update(cx, |this, cx| this.browse(window, cx)).ok();
@@ -132,6 +133,11 @@ impl ProjectsView {
             panel: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// What's to choose from, for the sidebar.
+    pub fn list(&self) -> Entity<List<Project>> {
+        self.list.clone()
     }
 
     /// Where the selected project is, if that's known.
@@ -243,12 +249,10 @@ pub fn close_button() -> Button {
 }
 
 impl Render for ProjectsView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let panel = self.panel.as_ref();
-        split(
-            "projects",
-            self.list.clone().into_any_element(),
-            panel.map(|(panel, _)| panel.clone().into_any_element()),
-        )
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match &self.panel {
+            Some((panel, _)) => panel.clone().into_any_element(),
+            None => self.list.read(cx).hint(cx),
+        }
     }
 }
