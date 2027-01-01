@@ -3,7 +3,7 @@
 Each release's notes on GitHub are its section here. Every point stays on one
 line, because GitHub would show the line breaks.
 
-## Unreleased
+## 0.4.0 - 2027-01-01
 
 - With podman-compose, a project also shows the services that are in a profile, and each of them can be pulled or brought up by itself.
 - Taking a project down also removes the containers of services that are in a profile. They were left running before.
