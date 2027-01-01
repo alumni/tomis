@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The version is in the title bar, next to the name, instead of in the status bar.
+- If there's a newer version, the status bar says so next to the icon that opens its page.
+
 ## 0.5.0 - 2027-01-01
 
 - A panel at the bottom of the window has terminals on this computer, in tabs. A button in the status bar and Ctrl+` show and hide it. A project can open one in its folder, and new ones start there while a project is selected.

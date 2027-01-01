@@ -35,7 +35,7 @@ use crate::settings::{IconSize, Settings, SettingsFile, SidebarSettings};
 use crate::state::{PanelState, SidebarState, StateFile};
 use crate::stores::{Connection, EngineStore, Notice, Place, Updates};
 
-const VERSION: &str = concat!("Tomis ", env!("CARGO_PKG_VERSION"));
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Wide enough for the longest name, and never more than half the window.
 const SIDEBAR_WIDTHS: (Pixels, Pixels) = (px(150.), px(360.));
@@ -337,7 +337,22 @@ impl Workspace {
         )
     }
 
-    fn title_bar(&self) -> impl IntoElement {
+    fn title_bar(&self, cx: &App) -> impl IntoElement {
+        let version = div()
+            // Puts the smaller text on the same line as the name.
+            .pb_px()
+            .text_xs()
+            .font_normal()
+            .text_color(cx.theme().muted_foreground)
+            .child(VERSION);
+        let name = h_flex()
+            .id("title")
+            .test_support()
+            .aria_label(format!("{} {VERSION}", crate::APP_NAME))
+            .items_end()
+            .gap_1p5()
+            .child(crate::APP_NAME)
+            .child(version);
         // Inside the bar it would be centred next to the window's buttons.
         let title = h_flex()
             .absolute()
@@ -347,7 +362,7 @@ impl Workspace {
             .text_sm()
             .font_medium()
             .child(img(APP_ICON).flex_none().size_4())
-            .child(crate::APP_NAME);
+            .child(name);
         div()
             .flex_none()
             .relative()
@@ -464,29 +479,18 @@ impl Workspace {
     /// Only there if there's a newer version.
     fn update_button(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let version = self.updates.read(cx).available()?;
-        let label = format!("Tomis {version} is available");
         Some(
             Button::new("open-update")
                 .small()
                 .ghost()
                 .icon(Icon::new(IconName::CircleArrowUp).text_color(cx.theme().success))
-                .tooltip(label.clone())
-                .accessibility_label(label)
+                .label(format!("Tomis {version} is available"))
+                .tooltip("Open its page on GitHub")
                 .on_click(|_, _, cx| cx.open_url(LATEST_RELEASE)),
         )
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let version = div()
-            .id("version")
-            .test_support()
-            .aria_label(VERSION)
-            .px_2()
-            // The same as the engine's name, so they're on one line.
-            .text_sm()
-            .line_height(relative(1.5))
-            .text_color(cx.theme().muted_foreground)
-            .child(VERSION);
         StatusBar::new()
             .flex_none()
             .left(self.sidebar_toggle(cx))
@@ -494,7 +498,6 @@ impl Workspace {
             .right(
                 h_flex()
                     .children(self.update_button(cx))
-                    .child(version)
                     .child(self.panel_toggle(cx)),
             )
     }
@@ -768,7 +771,7 @@ impl Render for Workspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.title_bar())
+            .child(self.title_bar(cx))
             .child(body)
             .child(self.status_bar(cx))
     }

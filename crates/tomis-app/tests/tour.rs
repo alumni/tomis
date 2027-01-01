@@ -1346,6 +1346,10 @@ fn settings() {
     let mut tour = start();
     assert!(tour.update(|_, cx| cx.theme().mode.is_dark()));
     tour.wait_for_label("Tomis 999.0.0 is available");
+    tour.save("update");
+    tour.resize(720., 480.);
+    tour.save("update-least");
+    tour.resize(1100., 720.);
     tour.click_label("Settings");
     tour.click_label("About");
     tour.wait_for("the new version", |window, _| {
