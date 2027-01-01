@@ -212,6 +212,14 @@ pub fn more_actions(project: &Project, store: &Entity<EngineStore>, cx: &App) ->
         IconName::FolderOpen,
         &source.folder,
     ));
+    let (folder, store) = (source.folder.clone(), store.clone());
+    actions.push(Action::new(
+        "project-terminal",
+        "Open a terminal in its folder",
+        IconName::SquareTerminal,
+        folder.is_dir(),
+        move |_, cx| store.update(cx, |store, cx| store.open_terminal(folder.clone(), cx)),
+    ));
     actions.extend(source.files.iter().map(|file| {
         // The path tells apart files of the same name.
         let name = file.strip_prefix(&source.folder).unwrap_or(file);

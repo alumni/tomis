@@ -50,6 +50,7 @@ futures.workspace = true
 gpui-kit.workspace = true
 jiff.workspace = true
 jsonc-parser.workspace = true
+portable-pty.workspace = true
 reqwest.workspace = true
 rfd.workspace = true
 schemars.workspace = true

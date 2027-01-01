@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::channel::mpsc;
@@ -73,6 +74,8 @@ pub enum Notice {
     Done(SharedString),
     /// The user wants to see something.
     Show(Place),
+    /// The user wants a terminal on this computer, in this folder.
+    Terminal(PathBuf),
     /// It worked, but not entirely.
     Warning {
         title: SharedString,
@@ -485,6 +488,10 @@ impl EngineStore {
     pub fn show(&mut self, place: Place, cx: &mut Context<Self>) {
         cx.emit(Notice::Show(place));
         cx.notify();
+    }
+
+    pub fn open_terminal(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        cx.emit(Notice::Terminal(folder));
     }
 
     /// Keeps the projects that stay listed for the next time.

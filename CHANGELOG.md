@@ -3,6 +3,10 @@
 Each release's notes on GitHub are its section here. Every point stays on one
 line, because GitHub would show the line breaks.
 
+## Unreleased
+
+- A panel at the bottom of the window has terminals on this computer, in tabs. A button in the status bar and Ctrl+` show and hide it. A project can open one in its folder, and new ones start there while a project is selected.
+
 ## 0.4.0 - 2027-01-01
 
 - With podman-compose, a project also shows the services that are in a profile, and each of them can be pulled or brought up by itself.

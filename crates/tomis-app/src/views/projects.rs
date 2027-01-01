@@ -1,6 +1,7 @@
 //! The list of Compose projects, and how one is added to it.
 
 use std::cmp::Ordering;
+use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -131,6 +132,13 @@ impl ProjectsView {
             panel: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Where the selected project is, if that's known.
+    pub fn folder(&self, cx: &App) -> Option<PathBuf> {
+        let (panel, _) = self.panel.as_ref()?;
+        let source = panel.read(cx).project().source.as_ref()?;
+        Some(source.folder.clone())
     }
 
     fn find(&self, matches: impl Fn(&Project) -> bool, cx: &App) -> Option<Project> {

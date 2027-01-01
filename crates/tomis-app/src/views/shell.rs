@@ -124,7 +124,7 @@ async fn run(
     Ok(())
 }
 
-fn appearance(cx: &App) -> Appearance {
+pub(super) fn appearance(cx: &App) -> Appearance {
     let theme = cx.theme();
     let palette = if theme.is_dark() {
         Palette::dark(theme.foreground, theme.background)

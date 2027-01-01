@@ -27,6 +27,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 jiff = { version = "1", features = ["serde"] }
 jsonc-parser = { version = "0.35", features = ["cst", "serde", "serde_json"] }
+portable-pty = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "system-proxy"] }
 rfd = "0.18"
 schemars = { version = "1", features = ["semver1"] }

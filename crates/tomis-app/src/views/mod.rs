@@ -1,4 +1,5 @@
 mod actions;
+mod bottom_panel;
 mod choice;
 mod container_actions;
 mod container_panel;
@@ -11,6 +12,7 @@ mod files;
 mod group;
 mod layers;
 mod list;
+mod local_shell;
 mod logs;
 mod machines;
 mod output;

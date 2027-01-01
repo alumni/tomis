@@ -1,9 +1,11 @@
+use std::path::PathBuf;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::resizable::{HandleEdge, resizable_panel, resize_handle, v_resizable};
 use gpui_kit::component::sidebar::{
     COLLAPSED_WIDTH, Sidebar, SidebarItem as _, SidebarMenu, SidebarMenuItem,
 };
@@ -14,12 +16,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, Axis, Context, DragMoveEvent, Empty, Entity, Pixels, Render, SharedString,
-    Subscription, TestSupportExt as _, Window, div, img, px, relative,
+    Anchor, AnyElement, App, Axis, Context, DragMoveEvent, Empty, Entity, Pixels, Render,
+    SharedString, Subscription, TestSupportExt as _, Window, div, img, px, relative,
 };
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Advice, Engine, EngineKind, Target, machine};
 
+use super::bottom_panel::{BottomPanel, Hide, NewTerminal};
 use super::containers::ContainersView;
 use super::machines::MachinesView;
 use super::pods::PodsView;
@@ -113,7 +116,11 @@ pub struct Workspace {
     projects: Entity<ProjectsView>,
     pods: Entity<PodsView>,
     machines: Entity<MachinesView>,
-    _subscriptions: [Subscription; 4],
+    /// At the bottom, with the terminals.
+    panel: Entity<BottomPanel>,
+    /// Hiding it keeps what's in it.
+    is_panel_open: bool,
+    _subscriptions: [Subscription; 6],
 }
 
 impl Workspace {
@@ -138,7 +145,16 @@ impl Workspace {
             updates.set_automatic(settings.check_for_updates, cx);
         });
         let state_file = settings_file.state_file();
+        let panel = cx.new(|_| BottomPanel::default());
         let subscriptions = [
+            cx.subscribe(&panel, |this, _, _: &Hide, cx| {
+                this.is_panel_open = false;
+                cx.notify();
+            }),
+            cx.subscribe_in(&panel, window, |this, _, _: &NewTerminal, window, cx| {
+                let folder = this.terminal_folder(cx);
+                this.open_terminal(folder, window, cx);
+            }),
             cx.observe_window_appearance(window, |this, window, cx| {
                 appearance::sync(&this.settings, window, cx);
             }),
@@ -160,6 +176,10 @@ impl Workspace {
                             Place::Thing(Target::Network(_)) => Section::Networks,
                         };
                         cx.notify();
+                        return;
+                    }
+                    Notice::Terminal(folder) => {
+                        this.open_terminal(Some(folder.clone()), window, cx);
                         return;
                     }
                     Notice::Warning { title, message } => {
@@ -187,6 +207,8 @@ impl Workspace {
             projects: cx.new(|cx| ProjectsView::new(store.clone(), window, cx)),
             pods: cx.new(|cx| PodsView::new(store.clone(), window, cx)),
             machines: cx.new(|cx| MachinesView::new(store.clone(), window, cx)),
+            panel,
+            is_panel_open: false,
             store,
             updates,
             _subscriptions: subscriptions,
@@ -334,6 +356,61 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The folder of what the user is looking at, for a terminal to start in.
+    fn terminal_folder(&self, cx: &App) -> Option<PathBuf> {
+        match self.section {
+            Section::Projects => self.projects.read(cx).folder(cx),
+            _ => None,
+        }
+    }
+
+    /// Shows the panel with a new terminal, in the user's own folder if none is
+    /// given.
+    fn open_terminal(
+        &mut self,
+        folder: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.panel.update(cx, |panel, cx| {
+            panel.open_terminal(folder, window, cx);
+        });
+        // It stays empty if there's no shell to start.
+        self.is_panel_open = !self.panel.read(cx).is_empty();
+        cx.notify();
+    }
+
+    /// Shows or hides the panel. What runs in it goes on.
+    pub fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_panel_open {
+            self.is_panel_open = false;
+            cx.notify();
+        } else if self.panel.read(cx).is_empty() {
+            let folder = self.terminal_folder(cx);
+            self.open_terminal(folder, window, cx);
+        } else {
+            self.is_panel_open = true;
+            self.panel.update(cx, |panel, cx| panel.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    fn panel_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (icon, label) = if self.is_panel_open {
+            (IconName::PanelBottomClose, "Hide the panel")
+        } else {
+            (IconName::PanelBottomOpen, "Show the panel")
+        };
+        Button::new("toggle-panel")
+            .small()
+            .ghost()
+            .icon(icon)
+            .tooltip(label)
+            .accessibility_label(label)
+            .aria_expanded(self.is_panel_open)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)))
+    }
+
     /// Saves what dragging the edge has changed.
     fn finish_resizing(&mut self, edge: SidebarEdge, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.sidebar != edge.settings_before {
@@ -392,6 +469,7 @@ impl Workspace {
         StatusBar::new()
             .flex_none()
             .left(self.sidebar_toggle(cx))
+            .left(self.panel_toggle(cx))
             .left(self.engine_switcher(cx))
             .right(h_flex().children(self.update_button(cx)).child(version))
     }
@@ -630,7 +708,23 @@ impl Render for Workspace {
                             .text_color(cx.theme().danger)
                             .child(trouble)
                     }))
-                    .child(div().flex_1().min_h_0().child(content)),
+                    .child(
+                        div().flex_1().min_h_0().child(
+                            v_resizable("workspace")
+                                .child(
+                                    resizable_panel()
+                                        .size_range(px(160.)..px(4000.))
+                                        .child(content),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .size(px(260.))
+                                        .size_range(px(120.)..px(4000.))
+                                        .visible(self.is_panel_open)
+                                        .child(self.panel.clone()),
+                                ),
+                        ),
+                    ),
             );
         v_flex()
             .size_full()

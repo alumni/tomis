@@ -2,7 +2,7 @@
 //!
 //! `cargo test -p tomis --test tour` writes to `target/tour`. Add `-- ` and the
 //! name of a part to run only that: containers, settings, stats, create,
-//! projects, project-tabs, pods, machines, resources or reconnect. The part called readme
+//! projects, project-tabs, terminal-panel, pods, machines, resources or reconnect. The part called readme
 //! makes the pictures in `docs`.
 
 use std::collections::BTreeMap;
@@ -478,6 +478,7 @@ fn main() {
         ["create"] => create(),
         ["projects"] => projects(),
         ["project-tabs"] => project_tabs(),
+        ["terminal-panel"] => terminal_panel(),
         ["pods"] => pods(),
         ["readme"] => readme(),
         #[cfg(unix)]
@@ -494,6 +495,7 @@ fn main() {
             create();
             projects();
             project_tabs();
+            terminal_panel();
             pods();
             #[cfg(unix)]
             machines();
@@ -664,6 +666,85 @@ fn projects() {
     let volume = Target::Volume(format!("{name}_data"));
     let kept = sandbox.block_on(engine.details(&volume));
     assert!(kept.is_ok(), "the volume must stay unless it's ticked");
+}
+
+/// Opens terminals on this computer, by themselves and in a project's folder.
+fn terminal_panel() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    let file = sandbox.compose_file("desk");
+    let source = Source::open(&file).expect("open the file");
+    let name = source.likely_name();
+    let folder = source.folder.clone();
+    let mut opened = serde_json::to_value(&source).expect("it can be saved");
+    opened["engine"] = engine.endpoint().to_string().into();
+    opened["name"] = name.as_str().into();
+    let projects = serde_json::json!([opened]);
+    let mut tour = Tour::start_with_projects(Environment::current(), projects);
+    let tabs = |tour: &mut Tour, label: &str| {
+        tour.update(|window, _| window.find_all_by_label(label).len())
+    };
+    let is_open = |window: &Window| window.try_find("panel-tabs").is_some();
+
+    let home = dirs::home_dir().expect("a home folder");
+    let home = home.file_name().expect("a name").to_string_lossy();
+    let at_home = format!("Terminal in {home}");
+    tour.click("toggle-panel");
+    tour.wait_for_label(&at_home);
+    // The shell must be up before typing, or the first keys could be lost.
+    tour.pause();
+    tour.update(|window, cx| {
+        window.input("pwd", cx);
+        window.press("enter", cx);
+    });
+    tour.pause();
+    tour.save("panel");
+
+    // The key hides it and brings back what was in it.
+    tour.update(|window, cx| window.press("ctrl-`", cx));
+    tour.wait_for("the panel to hide", |window, _| !is_open(window));
+    tour.update(|window, cx| window.press("ctrl-`", cx));
+    tour.wait_for_label(&at_home);
+    assert_eq!(tabs(&mut tour, &at_home), 1);
+
+    // Another one starts where the selected project is.
+    tour.click_label("Projects");
+    tour.click_label(&name);
+    tour.wait_for("the project's panel", |window, _| {
+        window.try_find("close-panel").is_some()
+    });
+    let folder_name = folder.file_name().expect("a name").to_string_lossy();
+    let in_project = format!("Terminal in {folder_name}");
+    tour.click("new-terminal");
+    tour.wait_for_label(&in_project);
+    tour.pause();
+    tour.update(|window, cx| {
+        window.input("touch made-here", cx);
+        window.press("enter", cx);
+    });
+    let made = folder.join("made-here");
+    tour.wait_for("the shell to work in the folder", |_, _| made.exists());
+
+    // So does the one the project offers, while the panel is hidden.
+    tour.click("hide-panel");
+    tour.wait_for("the panel to hide", |window, _| !is_open(window));
+    tour.click("project-more");
+    tour.click_label("Open a terminal in its folder");
+    tour.wait_for("the project's terminal", |window, _| {
+        window.find_all_by_label(&in_project).len() == 2
+    });
+    tour.pause();
+    tour.save("panel-project");
+
+    // A shell that ends takes its tab along.
+    tour.update(|window, cx| {
+        window.input("exit", cx);
+        window.press("enter", cx);
+    });
+    tour.wait_for("the tab to close", |window, _| {
+        window.find_all_by_label(&in_project).len() == 1
+    });
+    assert_eq!(tabs(&mut tour, &at_home), 1);
 }
 
 /// Looks at everything there is about a project with several services, and

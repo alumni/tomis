@@ -14,8 +14,8 @@ mod views;
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, KeyBinding, Task, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowOptions, actions, px, size,
+    AnyWindowHandle, App, Global, KeyBinding, Task, TitlebarOptions, WeakEntity, WindowBounds,
+    WindowDecorations, WindowOptions, actions, px, size,
 };
 use tomis_engine::Environment;
 
@@ -26,7 +26,13 @@ const APP_NAME: &str = "Tomis";
 /// Linux desktops find the window's icon through `tomis.desktop`, by this name.
 const APP_ID: &str = "tomis";
 
-actions!(tomis, [Quit]);
+actions!(tomis, [Quit, ToggleTerminal]);
+
+/// The windows' contents, for what's asked of the app as a whole.
+#[derive(Default)]
+struct Workspaces(Vec<(AnyWindowHandle, WeakEntity<views::Workspace>)>);
+
+impl Global for Workspaces {}
 
 /// Runs the app until the user quits.
 pub fn run() {
@@ -48,16 +54,38 @@ pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     runtime::init(cx).expect("the system can start threads");
     cx.on_action(|_: &Quit, cx| cx.quit());
+    // Not the window's own, which wouldn't hear of it while nothing is focused.
+    cx.on_action(|_: &ToggleTerminal, cx| toggle_terminal(cx));
     bind_keys(cx);
 }
 
+/// Shows or hides the terminals of the window that's in use.
+fn toggle_terminal(cx: &mut App) {
+    let active = cx.active_window();
+    let workspaces = &mut cx.default_global::<Workspaces>().0;
+    workspaces.retain(|(_, workspace)| workspace.is_upgradable());
+    let found = workspaces
+        .iter()
+        .find(|(window, _)| Some(*window) == active);
+    let Some((window, workspace)) = found.or(workspaces.first()).cloned() else {
+        return;
+    };
+    // Fails if the window is closing.
+    let _ = window.update(cx, |_, window, cx| {
+        let _ = workspace.update(cx, |workspace, cx| workspace.toggle_panel(window, cx));
+    });
+}
+
 fn bind_keys(cx: &mut App) {
-    cx.bind_keys([if cfg!(target_os = "macos") {
-        KeyBinding::new("cmd-q", Quit, None)
-    } else {
-        // Programs in the terminal use Ctrl+Q themselves.
-        KeyBinding::new("ctrl-q", Quit, Some("!Terminal"))
-    }]);
+    cx.bind_keys([
+        if cfg!(target_os = "macos") {
+            KeyBinding::new("cmd-q", Quit, None)
+        } else {
+            // Programs in the terminal use Ctrl+Q themselves.
+            KeyBinding::new("ctrl-q", Quit, Some("!Terminal"))
+        },
+        KeyBinding::new("ctrl-`", ToggleTerminal, None),
+    ]);
 }
 
 pub fn open_window(
@@ -82,7 +110,10 @@ pub fn open_window(
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
         let store = cx.new(|cx| stores::EngineStore::new(environment, settings.state_file(), cx));
         let updates = cx.new(|_| stores::Updates::new(settings.state_file()));
-        cx.new(|cx| views::Workspace::new(store, updates, settings, window, cx))
+        let workspace = cx.new(|cx| views::Workspace::new(store, updates, settings, window, cx));
+        let known = (window.window_handle(), workspace.downgrade());
+        cx.default_global::<Workspaces>().0.push(known);
+        workspace
     });
     cx.spawn(async move |_| Ok(opening.await?.0))
 }

@@ -16,6 +16,8 @@ on Linux, Windows and macOS.
   file, or just a single service up. The logs of all services can be read together,
   next to what each of them uses. This needs Docker Compose or podman-compose.
 - **Podman:** pods, and Podman machines.
+- **Terminals:** on your computer too, in a panel at the bottom that
+  Ctrl+` shows and hides. From a project, they start in its folder.
 
 Tomis finds the engines on your computer by itself, and `DOCKER_HOST` too if
 it's set. It asks before it removes anything, and it collects no data. It can't
