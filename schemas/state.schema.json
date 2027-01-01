@@ -31,6 +31,16 @@
         }
       ]
     },
+    "images": {
+      "default": {
+        "grouping": "repository"
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/ImagesState"
+        }
+      ]
+    },
     "update_check": {
       "default": {
         "checked_at": null,
@@ -93,6 +103,43 @@
         }
       },
       "additionalProperties": false
+    },
+    "ImagesState": {
+      "type": "object",
+      "properties": {
+        "grouping": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ImageGrouping"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the images are listed under, if anything.",
+          "default": "repository"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ImageGrouping": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "repository",
+          "description": "Such as `docker.io/library/alpine`, with its tags below."
+        },
+        {
+          "type": "string",
+          "const": "registry",
+          "description": "Such as `docker.io`, with its images below."
+        },
+        {
+          "type": "string",
+          "const": "registry_and_repository",
+          "description": "The registry, with its repositories below, and their tags below those."
+        }
+      ]
     },
     "UpdateCheck": {
       "type": "object",

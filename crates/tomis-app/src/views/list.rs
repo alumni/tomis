@@ -61,9 +61,22 @@ pub trait Row: Clone + PartialEq + 'static {
         None
     }
 
-    /// What it's listed under when the rows are grouped, if anything.
-    fn group(&self, _store: &EngineStore) -> Option<Group> {
-        None
+    /// The whole name, and what the mark means if that takes words.
+    fn tooltip(&self) -> SharedString {
+        self.text(0)
+    }
+
+    /// What the rows can be grouped by, in the words of a menu.
+    const GROUPINGS: &'static [&'static str] = &[];
+
+    /// What it's listed under with one of the groupings, from the outside in.
+    fn groups(&self, _store: &EngineStore, _grouping: usize) -> Vec<Group> {
+        Vec::new()
+    }
+
+    /// What to call it below its groups, which may say the rest.
+    fn name_in_groups(&self, _grouping: usize) -> SharedString {
+        self.text(0)
     }
 }
 
@@ -71,36 +84,58 @@ pub trait Row: Clone + PartialEq + 'static {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Group {
     pub name: String,
-    /// What it is, such as "pod".
-    pub kind: &'static str,
+    /// What it is, such as "pod", where the name doesn't tell.
+    pub kind: Option<&'static str>,
 }
 
 impl Group {
     fn label(&self) -> String {
-        format!("{} ({})", self.name, self.kind)
+        match self.kind {
+            Some(kind) => format!("{} ({kind})", self.name),
+            None => self.name.clone(),
+        }
     }
 }
 
 /// A line of the list.
 #[derive(Debug, PartialEq)]
 enum Entry<R> {
-    /// Above its rows, or in place of them.
+    /// Above what's in it, or in place of that.
     Group {
-        group: Group,
+        /// The group after those it's in, from the outside in.
+        path: Vec<Group>,
         /// How many rows it has, shown or not.
         size: usize,
         is_collapsed: bool,
     },
     Row {
         row: R,
-        is_in_group: bool,
+        /// How many groups it's in.
+        depth: usize,
     },
 }
 
+/// A row and the groups it's in, from the outside in.
+type Grouped<R> = (R, Vec<Group>);
+
 /// Puts the rows of a group together, where the first of them is.
-fn grouped<R>(rows: Vec<(R, Option<Group>)>, collapsed: &HashSet<Group>) -> Vec<Entry<R>> {
-    let mut places: Vec<(Option<Group>, Vec<R>)> = Vec::new();
-    for (row, group) in rows {
+fn grouped<R>(rows: Vec<Grouped<R>>, collapsed: &HashSet<Vec<Group>>) -> Vec<Entry<R>> {
+    let mut entries = Vec::new();
+    nest(rows, &mut Vec::new(), collapsed, &mut entries);
+    entries
+}
+
+/// Adds the rows of the group at the end of the path, or all if it's empty.
+fn nest<R>(
+    rows: Vec<Grouped<R>>,
+    path: &mut Vec<Group>,
+    collapsed: &HashSet<Vec<Group>>,
+    entries: &mut Vec<Entry<R>>,
+) {
+    let depth = path.len();
+    let mut places: Vec<(Option<Group>, Vec<Grouped<R>>)> = Vec::new();
+    for row in rows {
+        let group = row.1.get(depth).cloned();
         let place = group.as_ref().and_then(|group| {
             let mut places = places.iter_mut();
             places.find(|(other, _)| other.as_ref() == Some(group))
@@ -110,23 +145,30 @@ fn grouped<R>(rows: Vec<(R, Option<Group>)>, collapsed: &HashSet<Group>) -> Vec<
             None => places.push((group, vec![row])),
         }
     }
-    let mut entries = Vec::new();
     for (group, rows) in places {
-        let is_in_group = group.is_some();
-        let is_collapsed = group
-            .as_ref()
-            .is_some_and(|group| collapsed.contains(group));
-        entries.extend(group.map(|group| Entry::Group {
-            group,
+        let Some(group) = group else {
+            let rows = rows.into_iter();
+            entries.extend(rows.map(|(row, _)| Entry::Row { row, depth }));
+            continue;
+        };
+        path.push(group);
+        let is_collapsed = collapsed.contains(path.as_slice());
+        entries.push(Entry::Group {
+            path: path.clone(),
             size: rows.len(),
             is_collapsed,
-        }));
+        });
         if !is_collapsed {
-            let rows = rows.into_iter();
-            entries.extend(rows.map(|row| Entry::Row { row, is_in_group }));
+            nest(rows, path, collapsed, entries);
         }
+        path.pop();
     }
-    entries
+}
+
+/// How far from the left something in that many groups starts: below the name
+/// of the group, past its arrow.
+fn indent(depth: usize) -> gpui_kit::Pixels {
+    px(12. + 20. * depth as f32)
 }
 
 /// What the user wants the rows sorted by.
@@ -231,9 +273,12 @@ struct Delegate<R: Row> {
     entries: Vec<Entry<R>>,
     filter: String,
     sort: Option<Sort>,
-    is_grouped: bool,
-    /// The groups whose rows are hidden.
-    collapsed: HashSet<Group>,
+    /// Which of the groupings the rows are grouped by, if any.
+    grouping: Option<usize>,
+    /// The groups whose rows are hidden, each after those it's in.
+    collapsed: HashSet<Vec<Group>>,
+    /// The same for what the filter found, which starts out in full view.
+    collapsed_found: HashSet<Vec<Group>>,
     /// The key of the row that the context menu is for.
     menu_for: Option<String>,
 }
@@ -242,12 +287,27 @@ impl<R: Row> Delegate<R> {
     fn reload(&mut self, cx: &App) {
         let store = self.store.read(cx);
         let rows = arrange(R::all(store), &self.filter, self.sort);
-        let group = |row: &R| row.group(store).filter(|_| self.is_grouped);
         let rows = rows.into_iter().map(|row| {
-            let group = group(&row);
-            (row, group)
+            let groups = self.grouping.map(|grouping| row.groups(store, grouping));
+            (row, groups.unwrap_or_default())
         });
-        self.entries = grouped(rows.collect(), &self.collapsed);
+        self.entries = grouped(rows.collect(), self.collapsed());
+    }
+
+    fn collapsed(&self) -> &HashSet<Vec<Group>> {
+        if self.filter.is_empty() {
+            &self.collapsed
+        } else {
+            &self.collapsed_found
+        }
+    }
+
+    fn collapsed_mut(&mut self) -> &mut HashSet<Vec<Group>> {
+        if self.filter.is_empty() {
+            &mut self.collapsed
+        } else {
+            &mut self.collapsed_found
+        }
     }
 
     fn rows(&self) -> impl Iterator<Item = &R> {
@@ -273,54 +333,66 @@ impl<R: Row> Delegate<R> {
         Some(self.row_at(index?)?.key())
     }
 
-    /// The name of a group and how many rows it has. A click hides or shows
-    /// them.
+    /// The name of a group and how many rows it has, in one line. A click
+    /// hides or shows them.
     fn render_group(
         &self,
         index: IndexPath,
-        group: &Group,
+        path: &[Group],
         size: usize,
         is_collapsed: bool,
         cx: &App,
     ) -> ListItem {
+        let label = path.last().map(Group::label).unwrap_or_default();
         let icon = if is_collapsed {
             IconName::ChevronRight
         } else {
             IconName::ChevronDown
         };
         let mark = h_flex().flex_none().size_3().justify_center();
-        let name = h_flex()
-            .w_full()
-            .gap_2()
-            .child(mark.child(Icon::new(icon).xsmall()))
-            .child(div().flex_1().min_w_0().truncate().child(group.label()));
         let what = if size == 1 {
             R::ONE.to_owned()
         } else {
             R::TITLE.to_lowercase()
         };
+        let full_name = SharedString::from(format!("{label}: {size} {what}"));
         let size = div()
-            .w_full()
-            .pl_5()
-            .truncate()
+            .flex_none()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child(format!("{size} {what}"));
-        let full_name = SharedString::from(group.label());
-        let (list, group) = (self.list.clone(), group.clone());
-        let toggle = v_flex()
+            .child(format!("({size})"));
+        // The number stays right after the name, however long that is, and on
+        // the same line though it's smaller.
+        let named = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .items_baseline()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(R::ENDS_MATTER, |name| name.text_ellipsis_start())
+                    .child(label),
+            )
+            .child(size);
+        let (list, depth, path) = (self.list.clone(), path.len() - 1, path.to_vec());
+        let toggle = h_flex()
             .id("group")
             .w_full()
-            .px_3()
+            .gap_2()
+            .pl(indent(depth))
+            .pr_3()
             .py_1p5()
             .cursor_pointer()
             .text_color(cx.theme().foreground)
             .hover(|row| row.bg(cx.theme().tokens.list_hover))
             .on_click(move |_, _, cx| {
-                list.update(cx, |list, cx| list.toggle(&group, cx)).ok();
+                list.update(cx, |list, cx| list.toggle(&path, cx)).ok();
             })
-            .child(name)
-            .child(size);
+            .child(mark.child(Icon::new(icon).xsmall()))
+            .child(named);
         // The row itself can't be selected, so the click is all its own.
         ListItem::new(index)
             .tooltip(move |window, cx| Tooltip::new(full_name.clone()).build(window, cx))
@@ -341,8 +413,13 @@ impl<R: Row> ListDelegate for Delegate<R> {
     fn item_accessibility_label(&self, index: IndexPath, _: &App) -> Option<SharedString> {
         Some(match self.entries.get(index.row)? {
             Entry::Row { row, .. } => row.text(0),
-            Entry::Group { group, .. } => group.label().into(),
+            Entry::Group { path, .. } => path.last()?.label().into(),
         })
+    }
+
+    /// A group has one line, and the rows have two.
+    fn variable_item_height(&self, _: &App) -> bool {
+        self.grouping.is_some()
     }
 
     /// The arrow keys pass over the groups.
@@ -356,13 +433,17 @@ impl<R: Row> ListDelegate for Delegate<R> {
         _: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
-        let (row, is_in_group) = match self.entries.get(index.row)? {
-            Entry::Row { row, is_in_group } => (row, *is_in_group),
+        let (row, depth) = match self.entries.get(index.row)? {
+            Entry::Row { row, depth } => (row, *depth),
             Entry::Group {
-                group,
+                path,
                 size,
                 is_collapsed,
-            } => return Some(self.render_group(index, group, *size, *is_collapsed, cx)),
+            } => return Some(self.render_group(index, path, *size, *is_collapsed, cx)),
+        };
+        let short_name = match self.grouping {
+            Some(grouping) if depth > 0 => row.name_in_groups(grouping),
+            _ => row.text(0),
         };
         let mark = row.mark(self.store.read(cx), cx);
         let has_mark = mark.is_some();
@@ -372,7 +453,7 @@ impl<R: Row> ListDelegate for Delegate<R> {
                 .min_w_0()
                 .truncate()
                 .when(R::ENDS_MATTER, |name| name.text_ellipsis_start())
-                .child(row.text(0)),
+                .child(short_name),
         );
         let summary = div()
             .w_full()
@@ -382,13 +463,12 @@ impl<R: Row> ListDelegate for Delegate<R> {
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(join(row.summary()));
-        let full_name = row.text(0);
+        let full_name = row.tooltip();
         Some(
             ListItem::new(index)
                 .tooltip(move |window, cx| Tooltip::new(full_name.clone()).build(window, cx))
                 .px_3()
-                // Below the name of the group, past its arrow.
-                .when(is_in_group, |item| item.pl_8())
+                .pl(indent(depth))
                 .py_1p5()
                 .text_sm()
                 .child(name)
@@ -433,8 +513,8 @@ impl<R: Row> ListDelegate for Delegate<R> {
 pub struct Selected(pub String);
 
 type Part = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
-/// Keeps whether the rows are grouped.
-type Save = Box<dyn Fn(bool, &mut App)>;
+/// Keeps which of the groupings the rows are grouped by.
+type Save = Box<dyn Fn(Option<usize>, &mut App)>;
 
 /// The rows with their title and filter.
 pub struct List<R: Row> {
@@ -447,8 +527,8 @@ pub struct List<R: Row> {
     is_to_be_revealed: bool,
     filter: Entity<InputState>,
     tools: Option<Part>,
-    /// What the button that groups the rows says, if they can be grouped.
-    grouping: Option<(&'static str, Save)>,
+    /// There if the user can group the rows.
+    save_grouping: Option<Save>,
     /// Between the filter and the rows.
     banner: Option<Part>,
     _subscriptions: Vec<Subscription>,
@@ -464,8 +544,9 @@ impl<R: Row> List<R> {
             entries: Vec::new(),
             filter: String::new(),
             sort: None,
-            is_grouped: false,
+            grouping: None,
             collapsed: HashSet::new(),
+            collapsed_found: HashSet::new(),
             menu_for: None,
         };
         delegate.reload(cx);
@@ -491,7 +572,10 @@ impl<R: Row> List<R> {
                 if matches!(event, InputEvent::Change) {
                     let text = filter.read(cx).value().trim().to_lowercase();
                     this.rows.update(cx, |rows, _| {
-                        rows.delegate_mut().filter = text;
+                        let delegate = rows.delegate_mut();
+                        delegate.filter = text;
+                        // What it finds now is shown wherever it is.
+                        delegate.collapsed_found.clear();
                     });
                     this.reload(cx);
                 }
@@ -504,7 +588,7 @@ impl<R: Row> List<R> {
             is_to_be_revealed: false,
             filter,
             tools: None,
-            grouping: None,
+            save_grouping: None,
             banner: None,
             _subscriptions: subscriptions,
         }
@@ -518,18 +602,18 @@ impl<R: Row> List<R> {
         self
     }
 
-    /// Adds a button that puts the rows under what they belong to. It's told
-    /// whenever the user changes their mind.
+    /// Lets the user group the rows, starting with the grouping that was kept.
+    /// It's told whenever the user changes their mind.
     pub fn with_groups(
         mut self,
-        label: &'static str,
-        is_grouped: bool,
-        save: impl Fn(bool, &mut App) + 'static,
+        grouping: Option<usize>,
+        save: impl Fn(Option<usize>, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        self.grouping = Some((label, Box::new(save)));
+        self.save_grouping = Some(Box::new(save));
         self.rows.update(cx, |rows, cx| {
-            rows.delegate_mut().is_grouped = is_grouped;
+            // A newer version may have kept one that this doesn't know.
+            rows.delegate_mut().grouping = grouping.filter(|kept| *kept < R::GROUPINGS.len());
             rows.delegate_mut().reload(cx);
         });
         self
@@ -555,13 +639,24 @@ impl<R: Row> List<R> {
     /// it show.
     pub fn select(&mut self, key: &str, cx: &mut Context<Self>) {
         self.selected = Some(key.to_owned());
+        self.reveal_selected(cx);
+    }
+
+    /// Shows the selected row though its groups were collapsed.
+    fn reveal_selected(&mut self, cx: &mut Context<Self>) {
         self.is_to_be_revealed = true;
-        // Its group may be collapsed.
         let store = self.store.read(cx);
-        let row = R::all(store).into_iter().find(|row| row.key() == key);
-        if let Some(group) = row.and_then(|row| row.group(store)) {
-            self.rows
-                .update(cx, |rows, _| rows.delegate_mut().collapsed.remove(&group));
+        let key = self.selected.as_ref();
+        let row = key.and_then(|key| R::all(store).into_iter().find(|row| row.key() == *key));
+        let grouping = self.rows.read(cx).delegate().grouping;
+        if let (Some(row), Some(grouping)) = (row, grouping) {
+            let path = row.groups(store, grouping);
+            self.rows.update(cx, |rows, _| {
+                let collapsed = rows.delegate_mut().collapsed_mut();
+                for depth in 1..=path.len() {
+                    collapsed.remove(&path[..depth]);
+                }
+            });
         }
         // The store may have told others about the row first.
         self.reload(cx);
@@ -601,31 +696,64 @@ impl<R: Row> List<R> {
         self.reload(cx);
     }
 
-    fn toggle(&mut self, group: &Group, cx: &mut Context<Self>) {
+    fn toggle(&mut self, path: &[Group], cx: &mut Context<Self>) {
         self.rows.update(cx, |rows, _| {
-            let collapsed = &mut rows.delegate_mut().collapsed;
-            if !collapsed.remove(group) {
-                collapsed.insert(group.clone());
+            let collapsed = rows.delegate_mut().collapsed_mut();
+            if !collapsed.remove(path) {
+                collapsed.insert(path.to_vec());
             }
         });
         self.reload(cx);
     }
 
-    fn group_button(&self, cx: &Context<Self>) -> Option<Button> {
-        let (label, _) = self.grouping.as_ref()?;
-        let is_grouped = self.rows.read(cx).delegate().is_grouped;
-        let button = tool("group", IconName::ListTree, *label)
-            .selected(is_grouped)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.rows
-                    .update(cx, |rows, _| rows.delegate_mut().is_grouped = !is_grouped);
-                if let Some((_, save)) = &this.grouping {
-                    save(!is_grouped, cx);
-                }
-                this.is_to_be_revealed = true;
-                this.reload(cx);
-            }));
-        Some(button)
+    fn set_grouping(&mut self, grouping: Option<usize>, cx: &mut Context<Self>) {
+        self.rows
+            .update(cx, |rows, _| rows.delegate_mut().grouping = grouping);
+        if let Some(save) = &self.save_grouping {
+            save(grouping, cx);
+        }
+        self.reveal_selected(cx);
+    }
+
+    /// A button if there's one way to group the rows, and a menu if there are
+    /// more.
+    fn group_tool(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        self.save_grouping.as_ref()?;
+        if R::GROUPINGS.is_empty() {
+            return None;
+        }
+        let current = self.rows.read(cx).delegate().grouping;
+        if let [only] = R::GROUPINGS {
+            let next = if current.is_some() { None } else { Some(0) };
+            let label = format!("Group {}", only.to_lowercase());
+            let button = tool("group", IconName::ListTree, label)
+                .selected(current.is_some())
+                .on_click(cx.listener(move |this, _, _, cx| this.set_grouping(next, cx)));
+            return Some(button.into_any_element());
+        }
+        let list = cx.weak_entity();
+        let button = tool("group", IconName::ListTree, "Group").selected(current.is_some());
+        let menu = button.dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, cx| {
+            let Some(current) = list.upgrade() else {
+                return menu;
+            };
+            let current = current.read(cx).rows.read(cx).delegate().grouping;
+            let item = |label: &'static str, grouping| {
+                let list = list.clone();
+                PopupMenuItem::new(label)
+                    .checked(current == grouping)
+                    .on_click(move |_, _, cx| {
+                        list.update(cx, |list, cx| list.set_grouping(grouping, cx))
+                            .ok();
+                    })
+            };
+            let menu = menu.item(item("Not grouped", None)).separator();
+            let groupings = R::GROUPINGS.iter().enumerate();
+            groupings.fold(menu, |menu, (grouping, label)| {
+                menu.item(item(label, Some(grouping)))
+            })
+        });
+        Some(menu.into_any_element())
     }
 
     fn sort_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<R> {
@@ -725,7 +853,7 @@ impl<R: Row> Render for List<R> {
                             .child(R::TITLE),
                     )
                     .children(tools)
-                    .children(self.group_button(cx))
+                    .children(self.group_tool(cx))
                     .child(self.sort_menu(cx)),
             )
             .child(
@@ -794,33 +922,38 @@ mod tests {
         }
     }
 
-    /// The names of the groups are in brackets, and a dash is before what's in
-    /// one.
-    fn lines(collapsed: &[&str]) -> Vec<String> {
-        let group = |name: &str| Group {
-            name: name.to_owned(),
-            kind: "pod",
+    /// The names of the groups are in brackets, and a dash is before a row for
+    /// each group it's in. Slashes are between the groups a thing is in.
+    fn lines(things: &[(&'static str, &str)], collapsed: &[&str]) -> Vec<String> {
+        let path = |names: &str| {
+            let names = names.split('/').filter(|name| !name.is_empty());
+            let groups = names.map(|name| Group {
+                name: name.to_owned(),
+                kind: Some("pod"),
+            });
+            groups.collect::<Vec<_>>()
         };
-        let things = [
-            ("web", "shop"),
-            ("solo", ""),
-            ("db", "shop"),
-            ("job", "cron"),
-        ];
-        let things = things.into_iter().map(|(name, pod)| {
-            let pod = Some(pod).filter(|pod| !pod.is_empty());
-            (Thing(name, 0), pod.map(group))
-        });
-        let collapsed = collapsed.iter().map(|name| group(name)).collect();
+        let things = things
+            .iter()
+            .map(|(name, groups)| (Thing(name, 0), path(groups)));
+        let collapsed = collapsed.iter().map(|names| path(names)).collect();
         let entries = grouped(things.collect(), &collapsed);
         let lines = entries.into_iter().map(|entry| match entry {
-            Entry::Group { group, size, .. } => format!("[{} {size}]", group.label()),
-            Entry::Row { row, is_in_group } => {
-                format!("{}{}", if is_in_group { "- " } else { "" }, row.0)
+            Entry::Group { path, size, .. } => {
+                let indent = "  ".repeat(path.len() - 1);
+                format!("{indent}[{} {size}]", path[path.len() - 1].label())
             }
+            Entry::Row { row, depth } => format!("{}{}", "- ".repeat(depth), row.0),
         });
         lines.collect()
     }
+
+    const IN_PODS: &[(&str, &str)] = &[
+        ("web", "shop"),
+        ("solo", ""),
+        ("db", "shop"),
+        ("job", "cron"),
+    ];
 
     #[test]
     fn a_group_is_where_its_first_row_is() {
@@ -832,13 +965,48 @@ mod tests {
             "[cron (pod) 1]",
             "- job",
         ];
-        assert_eq!(lines(&[]), all);
+        assert_eq!(lines(IN_PODS, &[]), all);
     }
 
     #[test]
     fn a_collapsed_group_hides_its_rows() {
         let rest = ["[shop (pod) 2]", "solo", "[cron (pod) 1]", "- job"];
-        assert_eq!(lines(&["shop"]), rest);
+        assert_eq!(lines(IN_PODS, &["shop"]), rest);
+    }
+
+    #[test]
+    fn groups_can_be_in_groups() {
+        let things = [
+            ("a", "hub/node"),
+            ("b", "quay/node"),
+            ("c", "hub/node"),
+            ("d", "hub"),
+        ];
+        let all = [
+            "[hub (pod) 3]",
+            "  [node (pod) 2]",
+            "- - a",
+            "- - c",
+            "- d",
+            "[quay (pod) 1]",
+            "  [node (pod) 1]",
+            "- - b",
+        ];
+        assert_eq!(lines(&things, &[]), all);
+        // Only the one in that group, not its namesake.
+        let rest = [
+            "[hub (pod) 3]",
+            "  [node (pod) 2]",
+            "- d",
+            "[quay (pod) 1]",
+            "  [node (pod) 1]",
+            "- - b",
+        ];
+        assert_eq!(lines(&things, &["hub/node"]), rest);
+        assert_eq!(
+            lines(&things, &["hub", "quay"]),
+            ["[hub (pod) 3]", "[quay (pod) 1]"]
+        );
     }
 
     fn names(filter: &str, sort: Option<Sort>) -> Vec<&'static str> {

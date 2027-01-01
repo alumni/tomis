@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use schemars::JsonSchema;
 use semver::Version;
-use serde::{Deserialize, Serialize};
+use serde::de::IntoDeserializer as _;
+use serde::de::value::Error as ValueError;
+use serde::{Deserialize, Deserializer, Serialize};
 use tomis_engine::compose::{Project, Source};
 
 use crate::schema;
@@ -23,6 +25,7 @@ pub struct State {
     pub panel: PanelState,
     pub sidebar: SidebarState,
     pub containers: ContainersState,
+    pub images: ImagesState,
     pub update_check: UpdateCheck,
     /// The Compose projects that were used, with all engines.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -108,6 +111,43 @@ impl Default for ContainersState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ImagesState {
+    /// What the images are listed under, if anything.
+    #[serde(deserialize_with = "known_grouping")]
+    pub grouping: Option<ImageGrouping>,
+}
+
+/// A newer version may have kept one that this doesn't know, which is no reason
+/// to start afresh with everything else.
+fn known_grouping<'de, D: Deserializer<'de>>(value: D) -> Result<Option<ImageGrouping>, D::Error> {
+    let Some(name) = Option::<String>::deserialize(value)? else {
+        return Ok(None);
+    };
+    let known: Result<_, ValueError> = ImageGrouping::deserialize(name.into_deserializer());
+    Ok(known.map_or(ImagesState::default().grouping, Some))
+}
+
+impl Default for ImagesState {
+    fn default() -> Self {
+        Self {
+            grouping: Some(ImageGrouping::Repository),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageGrouping {
+    /// Such as `docker.io/library/alpine`, with its tags below.
+    Repository,
+    /// Such as `docker.io`, with its images below.
+    Registry,
+    /// The registry, with its repositories below, and their tags below those.
+    RegistryAndRepository,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct UpdateCheck {
@@ -175,6 +215,9 @@ mod tests {
             panel: PanelState { height: 300 },
             sidebar: SidebarState { width: 240 },
             containers: ContainersState { is_grouped: false },
+            images: ImagesState {
+                grouping: Some(ImageGrouping::Registry),
+            },
             update_check: UpdateCheck {
                 checked_at: Some("2026-12-31T12:00:00Z".parse().expect("a time")),
                 latest_version: Some(Version::new(0, 3, 0)),
@@ -187,6 +230,8 @@ mod tests {
         file.change(|saved| saved.panel = state.panel)
             .expect("save");
         file.change(|saved| saved.containers = state.containers)
+            .expect("save");
+        file.change(|saved| saved.images = state.images)
             .expect("save");
         file.change(|saved| saved.update_check = state.update_check.clone())
             .expect("save");
@@ -203,6 +248,9 @@ mod tests {
   },
   "containers": {
     "is_grouped": false
+  },
+  "images": {
+    "grouping": "registry"
   },
   "update_check": {
     "checked_at": "2026-12-31T12:00:00Z",
@@ -295,5 +343,18 @@ mod tests {
             state.update_check.latest_version,
             Some(Version::new(0, 3, 0))
         );
+    }
+
+    #[test]
+    fn an_unknown_grouping_leaves_the_rest_of_the_state() {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let path = folder.path().join("state.json");
+        let text = r#"{"panel": {"height": 300}, "images": {"grouping": "size"}}"#;
+        fs::write(&path, text).expect("write");
+        let state = StateFile::new(Some(path.clone())).load();
+        assert_eq!(state.panel.height, 300);
+        assert_eq!(state.images, ImagesState::default());
+        fs::write(&path, r#"{"images": {"grouping": null}}"#).expect("write");
+        assert_eq!(StateFile::new(Some(path)).load().images.grouping, None);
     }
 }

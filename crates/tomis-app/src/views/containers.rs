@@ -89,19 +89,29 @@ impl Row for Container {
         Some(state_mark(self, store, cx).into_any_element())
     }
 
+    const GROUPINGS: &'static [&'static str] = &["By project and pod"];
+
     /// Its Compose project, or else its pod.
-    fn group(&self, store: &EngineStore) -> Option<Group> {
+    fn groups(&self, store: &EngineStore, _: usize) -> Vec<Group> {
+        let group = |name: &str, kind| Group {
+            name: name.to_owned(),
+            kind: Some(kind),
+        };
         if let Some(compose) = &self.compose {
-            return Some(Group {
-                name: compose.project.clone(),
-                kind: "compose",
-            });
+            return vec![group(&compose.project, "compose")];
         }
-        let pod = store.pods().iter().find(|pod| pod.has(&self.id))?;
-        Some(Group {
-            name: pod.name.clone(),
-            kind: "pod",
-        })
+        let Some(pod) = store.pods().iter().find(|pod| pod.has(&self.id)) else {
+            return Vec::new();
+        };
+        // The one that holds a project's pod together goes with the rest of it,
+        // though nothing on it says which project that is.
+        let members = pod.containers.iter();
+        let mut projects =
+            members.filter_map(|member| store.container(&member.id)?.compose.as_ref());
+        match projects.next() {
+            Some(compose) if pod.infra_id == self.id => vec![group(&compose.project, "compose")],
+            _ => vec![group(&pod.name, "pod")],
+        }
     }
 }
 
@@ -178,11 +188,12 @@ impl ContainersView {
                     .on_click(move |_, window, cx| create::open(&store, None, window, cx))
                     .into_any_element()
             });
-            let is_grouped = store.read(cx).groups_containers();
-            let save = move |is_grouped, cx: &mut App| {
+            let grouping = store.read(cx).groups_containers().then_some(0);
+            let save = move |grouping: Option<usize>, cx: &mut App| {
+                let is_grouped = grouping.is_some();
                 state.read(cx).set_groups_containers(is_grouped);
             };
-            list.with_groups("Group by project and pod", is_grouped, save, cx)
+            list.with_groups(grouping, save, cx)
         });
         let subscriptions = [
             cx.observe_in(&store, window, |this, _, window, cx| {

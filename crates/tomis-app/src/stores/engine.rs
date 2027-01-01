@@ -20,7 +20,7 @@ use tomis_engine::{
 
 use super::jobs::Job;
 use crate::runtime;
-use crate::state::{State, StateFile};
+use crate::state::{ImageGrouping, State, StateFile};
 
 /// Starting one container causes a burst of events; refresh once per burst.
 const SETTLE: Duration = Duration::from_millis(150);
@@ -503,6 +503,17 @@ impl EngineStore {
         let change = |state: &mut State| state.containers.is_grouped = is_grouped;
         // It's only lost for the next run.
         let _ = self.state_file.change(change);
+    }
+
+    /// What the list of images was last grouped by.
+    pub fn image_grouping(&self) -> Option<ImageGrouping> {
+        self.state_file.load().images.grouping
+    }
+
+    pub fn set_image_grouping(&self, grouping: Option<ImageGrouping>) {
+        let _ = self
+            .state_file
+            .change(|state| state.images.grouping = grouping);
     }
 
     /// Keeps the projects that stay listed for the next time.

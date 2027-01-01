@@ -58,6 +58,47 @@ impl Image {
     pub fn target(&self) -> Target {
         Target::Image(self.tag.clone().unwrap_or_else(|| self.id.clone()))
     }
+
+    /// What it's a version of, such as `docker.io/library/alpine`, if that's
+    /// known.
+    pub fn repository(&self) -> Option<&str> {
+        match &self.tag {
+            Some(tag) => Some(split_tag(tag).0),
+            None => self.origin.as_deref(),
+        }
+    }
+
+    /// What tells it from the others in its repository: the part of the tag
+    /// after the colon, or the start of the ID.
+    pub fn version(&self) -> &str {
+        match &self.tag {
+            Some(tag) => split_tag(tag).1,
+            None => short_id(&self.id),
+        }
+    }
+}
+
+/// The repository and what follows its colon, which is all of it if there's
+/// nothing to tell them apart.
+fn split_tag(tag: &str) -> (&str, &str) {
+    match tag.rsplit_once(':') {
+        // A colon before a slash is for the port of the registry.
+        Some((repository, version)) if !version.is_empty() && !version.contains('/') => {
+            (repository, version)
+        }
+        _ => (tag, tag),
+    }
+}
+
+/// The registry a repository is in and its path there. Docker leaves out its
+/// own registry.
+pub fn split_registry(repository: &str) -> (&str, &str) {
+    match repository.split_once('/') {
+        Some((registry, path)) if registry == "localhost" || registry.contains(['.', ':']) => {
+            (registry, path)
+        }
+        _ => ("docker.io", repository),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -319,6 +360,30 @@ mod tests {
     }
 
     #[test]
+    fn the_name_of_an_image_says_where_it_is_and_which_it_is() {
+        let parts = |tag: &str| {
+            let (repository, version) = split_tag(tag);
+            let (registry, path) = split_registry(repository);
+            [registry, path, version].map(str::to_owned)
+        };
+        assert_eq!(
+            parts("quay.io/podman/hello:latest"),
+            ["quay.io", "podman/hello", "latest"]
+        );
+        assert_eq!(
+            parts("localhost:5000/app:1"),
+            ["localhost:5000", "app", "1"]
+        );
+        assert_eq!(parts("localhost/app:1"), ["localhost", "app", "1"]);
+        // Docker's own registry goes without saying.
+        assert_eq!(parts("alpine:3"), ["docker.io", "alpine", "3"]);
+        assert_eq!(
+            parts("library/alpine:3"),
+            ["docker.io", "library/alpine", "3"]
+        );
+    }
+
+    #[test]
     fn an_image_without_a_name_goes_by_its_id() {
         let images = images(
             r#"{"Id":"sha256:0123456789abcdef","ParentId":"","RepoTags":["<none>:<none>"],
@@ -327,6 +392,8 @@ mod tests {
         );
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].name(), "docker.io/library/node (0123456789ab)");
+        assert_eq!(images[0].repository(), Some("docker.io/library/node"));
+        assert_eq!(images[0].version(), "0123456789ab");
         assert_eq!(
             images[0].target(),
             Target::Image("sha256:0123456789abcdef".into())

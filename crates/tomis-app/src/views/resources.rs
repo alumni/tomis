@@ -23,14 +23,15 @@ use gpui_kit::{
     Window, div, px,
 };
 use tomis_engine::model::Container;
-use tomis_engine::resources::{Image, Network, Volume};
+use tomis_engine::resources::{Image, Network, Volume, split_registry};
 use tomis_engine::{Details, Target};
 
 use super::contents::{Contents, Owner};
 use super::files::FilesView;
 use super::layers::LayersView;
-use super::list::{List, Row, Selected, compare_text, tool};
+use super::list::{Group, List, Row, Selected, compare_text, tool};
 use super::{create, facts, pulls};
+use crate::state::ImageGrouping;
 use crate::stores::{EngineStore, Notice, Place, key};
 use crate::{format, runtime};
 
@@ -110,6 +111,31 @@ pub trait Resource: Row {
     fn button(&self, _store: &Entity<EngineStore>, _cx: &App) -> Option<Button> {
         None
     }
+
+    /// Which of the groupings was kept, if they can be grouped.
+    fn grouping(_store: &EngineStore) -> Option<usize> {
+        None
+    }
+
+    fn keep_grouping(_store: &EngineStore, _grouping: Option<usize>) {}
+}
+
+/// In the order of the menu.
+const IMAGE_GROUPINGS: [ImageGrouping; 3] = [
+    ImageGrouping::Repository,
+    ImageGrouping::Registry,
+    ImageGrouping::RegistryAndRepository,
+];
+
+impl Used<Image> {
+    /// What its mark means.
+    fn used_text(&self) -> &'static str {
+        if self.by.is_empty() {
+            "Not used"
+        } else {
+            "In use"
+        }
+    }
 }
 
 impl Row for Used<Image> {
@@ -137,8 +163,7 @@ impl Row for Used<Image> {
     }
 
     fn summary(&self) -> Vec<SharedString> {
-        let used = if self.by.is_empty() { "" } else { "In use" };
-        vec![self.text(1), self.text(2), used.into()]
+        vec![self.text(1), self.text(2)]
     }
 
     fn compare(&self, other: &Self, column: usize) -> Ordering {
@@ -172,6 +197,63 @@ impl Row for Used<Image> {
     fn hidden_text(&self) -> Vec<&str> {
         vec![&self.item.id]
     }
+
+    /// A dot if a container uses it, and a ring if none does.
+    fn mark(&self, _: &EngineStore, cx: &App) -> Option<AnyElement> {
+        let dot = div().size_2().rounded_full().map(|dot| {
+            if self.by.is_empty() {
+                dot.border_1().border_color(cx.theme().muted_foreground)
+            } else {
+                dot.bg(cx.theme().success)
+            }
+        });
+        let mark = h_flex()
+            .id("used")
+            .flex_none()
+            .size_3()
+            .justify_center()
+            .aria_label(self.used_text());
+        Some(mark.child(dot).into_any_element())
+    }
+
+    fn tooltip(&self) -> SharedString {
+        format!("{} · {}", self.text(0), self.used_text()).into()
+    }
+
+    const GROUPINGS: &'static [&'static str] =
+        &["By repository", "By registry", "By registry and repository"];
+
+    /// One whose repository isn't known stays by itself.
+    fn groups(&self, _: &EngineStore, grouping: usize) -> Vec<Group> {
+        let Some(repository) = self.item.repository() else {
+            return Vec::new();
+        };
+        let group = |name: &str| Group {
+            name: name.to_owned(),
+            kind: None,
+        };
+        let (registry, path) = split_registry(repository);
+        match IMAGE_GROUPINGS.get(grouping) {
+            Some(ImageGrouping::Registry) => vec![group(registry)],
+            Some(ImageGrouping::RegistryAndRepository) => vec![group(registry), group(path)],
+            _ => vec![group(repository)],
+        }
+    }
+
+    /// Without what's right above.
+    fn name_in_groups(&self, grouping: usize) -> SharedString {
+        if IMAGE_GROUPINGS.get(grouping) != Some(&ImageGrouping::Registry) {
+            return self.item.version().to_owned().into();
+        }
+        let name = self.item.name();
+        let registry = self
+            .item
+            .repository()
+            .map(|repository| split_registry(repository).0);
+        let rest = registry.and_then(|registry| name.strip_prefix(registry)?.strip_prefix('/'));
+        // Docker leaves out its own registry.
+        rest.unwrap_or(&name).to_owned().into()
+    }
 }
 
 impl Resource for Used<Image> {
@@ -199,6 +281,18 @@ impl Resource for Used<Image> {
 
     fn add_tools(tools: gpui_kit::Div, store: &Entity<EngineStore>) -> gpui_kit::Div {
         tools.child(pulls::button(store))
+    }
+
+    fn grouping(store: &EngineStore) -> Option<usize> {
+        let kept = store.image_grouping()?;
+        IMAGE_GROUPINGS
+            .iter()
+            .position(|grouping| *grouping == kept)
+    }
+
+    fn keep_grouping(store: &EngineStore, grouping: Option<usize>) {
+        let grouping = grouping.and_then(|grouping| IMAGE_GROUPINGS.get(grouping));
+        store.set_image_grouping(grouping.copied());
     }
 
     fn banner(store: &Entity<EngineStore>, cx: &App) -> Option<AnyElement> {
@@ -497,8 +591,9 @@ impl<R: Resource> ResourceView<R> {
     pub fn new(store: Entity<EngineStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tools = store.clone();
         let banner = store.clone();
+        let state = store.clone();
         let list = cx.new(|cx| {
-            List::new(store.clone(), window, cx)
+            let list = List::new(store.clone(), window, cx)
                 .with_tools(move |_, cx| {
                     let (unnamed, named) = unused::<R>(tools.read(cx));
                     let store = tools.clone();
@@ -516,7 +611,10 @@ impl<R: Resource> ResourceView<R> {
                 .with_banner(move |_, cx| {
                     let banner = R::banner(&banner, cx);
                     div().flex_none().children(banner).into_any_element()
-                })
+                });
+            let grouping = R::grouping(store.read(cx));
+            let keep = move |grouping, cx: &mut App| R::keep_grouping(state.read(cx), grouping);
+            list.with_groups(grouping, keep, cx)
         });
         let subscriptions = [
             cx.observe(&store, Self::reload),

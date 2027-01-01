@@ -320,6 +320,56 @@ fn reconnect() {
     relay.stop();
 }
 
+/// Lists an image under its repository, and that under its registry. A click
+/// on either collapses it.
+fn group_images(tour: &mut Tour, image: &str) {
+    let repository = image
+        .rsplit_once(':')
+        .map_or(image, |(repository, _)| repository);
+    let (registry, path) = tomis_engine::resources::split_registry(repository);
+    let gone = |tour: &mut Tour, label: &str| {
+        let label = label.to_owned();
+        tour.wait_for("it to go", move |window, _| {
+            window.find_all_by_label(&label).is_empty()
+        });
+    };
+    let pick = |tour: &mut Tour, grouping: &str| {
+        tour.click("group");
+        tour.click_label(grouping);
+    };
+    tour.pause();
+    tour.save("images-grouped");
+    // The others may leave no room for it.
+    tour.click("filter-images");
+    tour.retype(image);
+    tour.wait_for_label(image);
+    // That's how they are until something else is picked.
+    tour.wait_for_label(repository);
+    pick(tour, "By registry");
+    tour.wait_for_label(registry);
+    gone(tour, repository);
+    pick(tour, "By registry and repository");
+    tour.wait_for_label(path);
+    tour.pause();
+    tour.save("images-by-registry");
+    tour.click_label(registry);
+    gone(tour, path);
+    tour.click_label(registry);
+    tour.click_label(path);
+    gone(tour, image);
+    // Whatever the filter finds is in view again.
+    tour.click("filter-images");
+    tour.retype(repository);
+    tour.wait_for_label(image);
+    tour.retype(image);
+    pick(tour, "By repository");
+    tour.wait_for_label(repository);
+    tour.pause();
+    tour.save("images-by-repository");
+    pick(tour, "Not grouped");
+    gone(tour, repository);
+}
+
 /// Looks at images, volumes and networks, and removes what the tour made.
 fn resources() {
     let sandbox = Sandbox::new();
@@ -333,6 +383,7 @@ fn resources() {
     let mut tour = Tour::start(Environment::current());
 
     tour.click_label("Images");
+    group_images(&mut tour, &image);
     tour.click_image(&image);
     tour.wait_for_label("Remove");
     tour.pause();
