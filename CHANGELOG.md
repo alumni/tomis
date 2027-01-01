@@ -5,6 +5,7 @@
 - The lists of containers, projects, images and so on are in the sidebar, next to its icons. What's selected has the rest of the window for its details, with only the terminals below.
 - A click on an icon in the sidebar shows its list, and another click hides it. The button for that in the status bar is gone.
 - Each row of a list has the name and, below it, what's most worth knowing. A menu above the list sorts it.
+- The containers of a Compose project or a pod are listed under its name, which a click collapses. A button above the list turns that off.
 - The `icon_size` setting also applies while the sidebar is expanded. A right click on the sidebar's icons changes it, and dragging the sidebar's edge no longer does.
 - The corner where the sidebar meets the panel with the terminals can be dragged, which resizes both.
 - The version is in the title bar, next to the name, instead of in the status bar.

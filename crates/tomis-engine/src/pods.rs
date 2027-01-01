@@ -17,6 +17,15 @@ pub struct Pod {
     pub created: i64,
     /// Without the one that only holds the pod together.
     pub containers: Vec<Member>,
+    /// The one that only holds the pod together. Empty if there is none.
+    pub infra_id: String,
+}
+
+impl Pod {
+    /// Whether a container is in it, be it the one that holds it together.
+    pub fn has(&self, container: &str) -> bool {
+        self.infra_id == container || self.containers.iter().any(|member| member.id == container)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,12 +101,12 @@ struct ListedMember {
 
 impl From<Listed> for Pod {
     fn from(pod: Listed) -> Self {
-        let infra = pod.infra_id;
+        let infra_id = pod.infra_id;
         let mut containers: Vec<_> = pod
             .containers
             .unwrap_or_default()
             .into_iter()
-            .filter(|member| member.id != infra)
+            .filter(|member| member.id != infra_id)
             .map(|member| Member {
                 id: member.id,
                 name: member.names,
@@ -120,6 +129,7 @@ impl From<Listed> for Pod {
                 .parse::<Timestamp>()
                 .map_or(0, |time| time.as_second()),
             containers,
+            infra_id,
         }
     }
 }
@@ -187,6 +197,7 @@ mod tests {
         assert_eq!(pod.created, 1_798_619_962);
         let names: Vec<_> = pod.containers.iter().map(|member| &member.name).collect();
         assert_eq!(names, ["db", "web"]);
+        assert!(pod.has("d529") && pod.has("19c3") && !pod.has("4673"));
     }
 
     #[test]

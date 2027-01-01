@@ -1153,6 +1153,30 @@ x-podman:
     let _ = std::fs::remove_dir_all(folder.parent().expect("a parent"));
 }
 
+/// A container is under what it's in, which a click collapses, until the list
+/// is no longer grouped.
+fn group(tour: &mut Tour, group: &str, member: &str) {
+    let gone = |tour: &mut Tour, label: &str| {
+        let label = label.to_owned();
+        tour.wait_for("it to go", move |window, _| {
+            window.find_all_by_label(&label).is_empty()
+        });
+    };
+    tour.wait_for_label(member);
+    tour.wait_for_label(group);
+    tour.save("grouped");
+    tour.click_label(group);
+    gone(tour, member);
+    tour.save("collapsed");
+    // Selecting it from elsewhere would show it again, as this does.
+    tour.click_label(group);
+    tour.wait_for_label(member);
+    tour.click("group");
+    gone(tour, group);
+    tour.click("group");
+    tour.wait_for_label(group);
+}
+
 fn pods() {
     let sandbox = Sandbox::new();
     if sandbox.engine().info().kind != EngineKind::Podman {
@@ -1161,6 +1185,11 @@ fn pods() {
     }
     let pod = sandbox.pod("group");
     let mut tour = Tour::start(Environment::current());
+    group(
+        &mut tour,
+        &format!("{pod} (pod)"),
+        &sandbox.name("group-member"),
+    );
     tour.click_label("Pods");
     tour.click_label(&pod);
     tour.pause();

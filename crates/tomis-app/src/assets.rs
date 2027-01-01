@@ -22,6 +22,7 @@ gpui_kit::assets::icon_assets!(
         HardDrive,
         Layers,
         ListFilter,
+        ListTree,
         ListX,
         Monitor,
         Moon,

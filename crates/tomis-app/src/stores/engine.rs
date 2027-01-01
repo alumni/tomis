@@ -20,7 +20,7 @@ use tomis_engine::{
 
 use super::jobs::Job;
 use crate::runtime;
-use crate::state::StateFile;
+use crate::state::{State, StateFile};
 
 /// Starting one container causes a burst of events; refresh once per burst.
 const SETTLE: Duration = Duration::from_millis(150);
@@ -492,6 +492,17 @@ impl EngineStore {
 
     pub fn open_terminal(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         cx.emit(Notice::Terminal(folder));
+    }
+
+    /// Whether the list of containers was last grouped.
+    pub fn groups_containers(&self) -> bool {
+        self.state_file.load().containers.is_grouped
+    }
+
+    pub fn set_groups_containers(&self, is_grouped: bool) {
+        let change = |state: &mut State| state.containers.is_grouped = is_grouped;
+        // It's only lost for the next run.
+        let _ = self.state_file.change(change);
     }
 
     /// Keeps the projects that stay listed for the next time.

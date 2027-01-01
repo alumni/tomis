@@ -22,6 +22,7 @@ use crate::settings::write;
 pub struct State {
     pub panel: PanelState,
     pub sidebar: SidebarState,
+    pub containers: ContainersState,
     pub update_check: UpdateCheck,
     /// The Compose projects that were used, with all engines.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -94,6 +95,19 @@ impl Default for SidebarState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ContainersState {
+    /// Whether the containers of a Compose project or a pod are listed under it.
+    pub is_grouped: bool,
+}
+
+impl Default for ContainersState {
+    fn default() -> Self {
+        Self { is_grouped: true }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct UpdateCheck {
@@ -160,6 +174,7 @@ mod tests {
         let state = State {
             panel: PanelState { height: 300 },
             sidebar: SidebarState { width: 240 },
+            containers: ContainersState { is_grouped: false },
             update_check: UpdateCheck {
                 checked_at: Some("2026-12-31T12:00:00Z".parse().expect("a time")),
                 latest_version: Some(Version::new(0, 3, 0)),
@@ -170,6 +185,8 @@ mod tests {
         file.change(|saved| saved.sidebar = state.sidebar)
             .expect("save");
         file.change(|saved| saved.panel = state.panel)
+            .expect("save");
+        file.change(|saved| saved.containers = state.containers)
             .expect("save");
         file.change(|saved| saved.update_check = state.update_check.clone())
             .expect("save");
@@ -183,6 +200,9 @@ mod tests {
   },
   "sidebar": {
     "width": 240
+  },
+  "containers": {
+    "is_grouped": false
   },
   "update_check": {
     "checked_at": "2026-12-31T12:00:00Z",

@@ -21,6 +21,16 @@
         }
       ]
     },
+    "containers": {
+      "default": {
+        "is_grouped": true
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/ContainersState"
+        }
+      ]
+    },
     "update_check": {
       "default": {
         "checked_at": null,
@@ -69,6 +79,17 @@
           "minimum": 0,
           "maximum": 65535,
           "description": "How wide the sidebar is when it's expanded, in pixels. That's its icons\nand the list."
+        }
+      },
+      "additionalProperties": false
+    },
+    "ContainersState": {
+      "type": "object",
+      "properties": {
+        "is_grouped": {
+          "type": "boolean",
+          "description": "Whether the containers of a Compose project or a pod are listed under it.",
+          "default": true
         }
       },
       "additionalProperties": false

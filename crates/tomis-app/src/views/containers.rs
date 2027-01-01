@@ -15,7 +15,7 @@ use tomis_engine::model::{Container, ContainerState};
 use tomis_engine::{ContainerAction, Endpoint, Engine};
 
 use super::container_panel::{Closed, ContainerPanel};
-use super::list::{List, Row, Selected, compare_text, tool};
+use super::list::{Group, List, Row, Selected, compare_text, tool};
 use super::{container_actions, create};
 use crate::format;
 use crate::stores::{ContainerTab, EngineStore, Notice, Place};
@@ -88,6 +88,21 @@ impl Row for Container {
     fn mark(&self, store: &EngineStore, cx: &App) -> Option<AnyElement> {
         Some(state_mark(self, store, cx).into_any_element())
     }
+
+    /// Its Compose project, or else its pod.
+    fn group(&self, store: &EngineStore) -> Option<Group> {
+        if let Some(compose) = &self.compose {
+            return Some(Group {
+                name: compose.project.clone(),
+                kind: "compose",
+            });
+        }
+        let pod = store.pods().iter().find(|pod| pod.has(&self.id))?;
+        Some(Group {
+            name: pod.name.clone(),
+            kind: "pod",
+        })
+    }
 }
 
 /// The engine's wording says more than the state, but Podman leaves it empty
@@ -154,15 +169,20 @@ pub struct ContainersView {
 
 impl ContainersView {
     pub fn new(store: Entity<EngineStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let tools = store.clone();
+        let (tools, state) = (store.clone(), store.clone());
         let list = cx.new(|cx| {
-            List::new(store.clone(), window, cx).with_tools(move |_, cx| {
+            let list = List::new(store.clone(), window, cx).with_tools(move |_, cx| {
                 let store = tools.clone();
                 tool("new-container", IconName::Plus, "New container…")
                     .disabled(tools.read(cx).engine().is_none())
                     .on_click(move |_, window, cx| create::open(&store, None, window, cx))
                     .into_any_element()
-            })
+            });
+            let is_grouped = store.read(cx).groups_containers();
+            let save = move |is_grouped, cx: &mut App| {
+                state.read(cx).set_groups_containers(is_grouped);
+            };
+            list.with_groups("Group by project and pod", is_grouped, save, cx)
         });
         let subscriptions = [
             cx.observe_in(&store, window, |this, _, window, cx| {
