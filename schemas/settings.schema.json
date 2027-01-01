@@ -36,6 +36,9 @@
           "$ref": "#/definitions/ThemeModeChoice"
         }
       ]
+    },
+    "$schema": {
+      "type": "string"
     }
   },
   "title": "Tomis settings",
@@ -64,7 +67,8 @@
           "default": null
         }
       },
-      "description": "Names of font families. Without one, the usual font is used."
+      "description": "Names of font families. Without one, the usual font is used.",
+      "additionalProperties": false
     },
     "SidebarSettings": {
       "type": "object",
@@ -83,7 +87,8 @@
             }
           ]
         }
-      }
+      },
+      "additionalProperties": false
     },
     "IconSize": {
       "type": "string",
@@ -108,5 +113,6 @@
         }
       ]
     }
-  }
+  },
+  "additionalProperties": false
 }

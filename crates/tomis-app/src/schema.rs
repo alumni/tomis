@@ -30,7 +30,7 @@ mod tests {
 
     use schemars::JsonSchema;
     use schemars::generate::SchemaSettings;
-    use schemars::transform::RestrictFormats;
+    use schemars::transform::{RecursiveTransform, RestrictFormats};
     use serde_json::Value;
 
     use super::*;
@@ -42,8 +42,17 @@ mod tests {
         // Editors know this version best.
         let generator = SchemaSettings::draft07()
             .with_transform(RestrictFormats::default())
+            // Only for editors, to point out a misspelt name. The app itself
+            // skips what it doesn't know, as a newer version may have written it.
+            .with_transform(RecursiveTransform(|schema: &mut schemars::Schema| {
+                if schema.get("properties").is_some() {
+                    schema.insert("additionalProperties".to_owned(), false.into());
+                }
+            }))
             .into_generator();
-        let schema = generator.into_root_schema_for::<T>().to_value();
+        let mut schema = generator.into_root_schema_for::<T>().to_value();
+        // The link to this very schema is in the file too.
+        schema["properties"]["$schema"] = serde_json::json!({ "type": "string" });
         let (_, file) = address.rsplit_once('/').expect("it has a path");
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../schemas")
