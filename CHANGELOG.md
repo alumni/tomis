@@ -18,6 +18,7 @@ line, because GitHub would show the line breaks.
 - Projects stay in the list after Tomis is closed or another engine is used, even if they have no containers.
 - A port that's only published on one address shows that address.
 - Opening a project leads straight to the system's file dialog, which only shows YAML files. On Linux and Windows, it can be switched to all files.
+- The settings file has a schema, so editors can suggest settings and point out mistakes.
 
 ## 0.3.1 - 2026-12-31
 

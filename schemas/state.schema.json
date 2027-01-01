@@ -1,0 +1,134 @@
+{
+  "type": "object",
+  "properties": {
+    "sidebar": {
+      "default": {
+        "width": 200
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/SidebarState"
+        }
+      ]
+    },
+    "update_check": {
+      "default": {
+        "checked_at": null,
+        "latest_version": null
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/UpdateCheck"
+        }
+      ]
+    },
+    "projects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/KnownProject"
+      },
+      "description": "The Compose projects that were used, with all engines."
+    }
+  },
+  "title": "Tomis state",
+  "description": "What Tomis keeps for itself between runs. It writes this file anew whenever\nsomething changes.",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "SidebarState": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer",
+          "default": 200,
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "How wide the sidebar is when it's expanded, in pixels."
+        }
+      }
+    },
+    "UpdateCheck": {
+      "type": "object",
+      "properties": {
+        "checked_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "When the last check started, whether or not it worked.",
+          "default": null,
+          "format": "date-time"
+        },
+        "latest_version": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SemVer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The latest release that's known. Missing if the last check didn't work,\nunless an earlier one had already found an update.",
+          "default": null
+        }
+      }
+    },
+    "SemVer": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$"
+    },
+    "KnownProject": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "type": "string",
+          "description": "The address of the engine it was used with."
+        },
+        "name": {
+          "type": "string"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The Compose files. Later ones add to earlier ones. Never empty."
+        },
+        "env_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "started_with": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ToolKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tool that started it. The others wouldn't find its containers."
+        }
+      },
+      "required": [
+        "engine",
+        "name",
+        "folder",
+        "files",
+        "env_files"
+      ],
+      "description": "A Compose project that stays listed when it has no containers."
+    },
+    "ToolKind": {
+      "type": "string",
+      "enum": [
+        "docker-compose",
+        "podman-compose"
+      ]
+    }
+  }
+}

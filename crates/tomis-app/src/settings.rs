@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 
 use jsonc_parser::ParseOptions;
 use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::schema;
 use crate::state::StateFile;
 
 /// JSON with comments and trailing commas, and nothing else that editors would
@@ -26,14 +28,20 @@ const FORMAT: ParseOptions = ParseOptions {
     allow_extended_string_escapes: false,
 };
 
-/// Anything the file doesn't mention is as usual.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+// The comments of all these types are also what editors show about the file.
+
+/// The settings of Tomis. Anything that isn't mentioned is as usual.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
+// VS Code knows these two.
+#[schemars(title = "Tomis settings", extend("allowComments" = true, "allowTrailingCommas" = true))]
 pub struct Settings {
-    /// Whether that happens by itself. The user can always ask for it.
+    /// Whether to look for a newer version once a day. The button in the
+    /// settings does it at any time.
     pub check_for_updates: bool,
     pub fonts: FontSettings,
     pub sidebar: SidebarSettings,
+    /// Whether the app is light or dark.
     pub theme_mode: ThemeModeChoice,
 }
 
@@ -48,21 +56,23 @@ impl Default for Settings {
     }
 }
 
-/// Names of font families. Without one it's up to the system.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Names of font families. Without one, the usual font is used.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct FontSettings {
+    /// For everything that the other one isn't for.
     pub application: Option<String>,
     /// For logs, commands, files and the terminal.
     pub monospace: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SidebarSettings {
-    /// Whether it shows only icons.
+    /// Whether the sidebar shows only icons.
     pub collapsed: bool,
-    /// How big they are then. Next to names they're always normal.
+    /// How big the icons are when the sidebar is collapsed. Next to names
+    /// they're always normal.
     pub icon_size: IconSize,
 }
 
@@ -75,14 +85,14 @@ impl Default for SidebarSettings {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum IconSize {
     Small,
     Normal,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeModeChoice {
     Light,
@@ -148,7 +158,9 @@ impl SettingsFile {
         let Ok(Value::Object(settings)) = serde_json::to_value(settings) else {
             unreachable!("settings can be written as JSON");
         };
-        merge(&document.object_value_or_set(), settings);
+        let object = document.object_value_or_set();
+        link_schema(&object);
+        merge(&object, settings);
         let after = document.to_string();
         if after == before {
             return Ok(());
@@ -181,6 +193,23 @@ pub(crate) fn write(path: &Path, text: &str) -> io::Result<()> {
         let _ = fs::remove_file(&new);
     }
     result
+}
+
+/// Tells editors what can be in the file. A link to anything else is the
+/// user's own.
+fn link_schema(settings: &CstObject) {
+    const NAME: &str = "$schema";
+    let Some(link) = settings.get(NAME) else {
+        settings.insert(0, NAME, CstInputValue::String(schema::SETTINGS.into()));
+        return;
+    };
+    let address = link.to_serde_value();
+    let address = address.as_ref().and_then(Value::as_str);
+    if address
+        .is_some_and(|address| address != schema::SETTINGS && schema::is_for_settings(address))
+    {
+        link.set_value(CstInputValue::String(schema::SETTINGS.into()));
+    }
 }
 
 fn merge(old: &CstObject, new: Map<String, Value>) {
@@ -250,6 +279,7 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             r#"{
+  "$schema": "SCHEMA",
   "check_for_updates": false,
   "fonts": {
     "application": "Lato",
@@ -262,6 +292,7 @@ mod tests {
   "theme_mode": "dark"
 }
 "#
+            .replace("SCHEMA", schema::SETTINGS)
         );
         let files = fs::read_dir(folder.path().join("tomis")).expect("list");
         assert_eq!(files.count(), 1, "nothing else may stay behind");
@@ -295,6 +326,7 @@ mod tests {
             fs::read_to_string(&path).expect("read"),
             r#"// Mine
 {
+    "$schema": "SCHEMA",
     "later": 1, /* not yet */
     "sidebar": {
         // Tiny
@@ -310,8 +342,45 @@ mod tests {
     "theme_mode": "dark",
 }
 "#
+            .replace("SCHEMA", schema::SETTINGS)
         );
         assert_eq!(file.load(), Ok(changed()));
+    }
+
+    #[test]
+    fn the_schema_is_that_of_this_version_unless_the_user_chose_one() {
+        let old = schema::SETTINGS.replace(env!("CARGO_PKG_VERSION"), "0.0.1");
+        for (before, after) in [
+            (old.as_str(), schema::SETTINGS),
+            (schema::SETTINGS, schema::SETTINGS),
+            ("./mine.json", "./mine.json"),
+        ] {
+            let text = |link| {
+                format!(
+                    "{{\n  // Mine\n  \"theme_mode\": \"dark\",\n  \"$schema\": \"{link}\" // here\n}}\n"
+                )
+            };
+            let (_folder, path, file) = file(&text(before));
+            let settings = file.load().expect("load");
+            file.save(&settings).expect("save");
+            let saved = fs::read_to_string(&path).expect("read");
+            let start = text(after);
+            let start = start.split(" // here").next().expect("a start");
+            assert!(saved.starts_with(start), "{saved}");
+            assert_eq!(saved.matches("$schema").count(), 1, "{saved}");
+        }
+    }
+
+    #[test]
+    fn the_schema_comes_before_comments_about_settings() {
+        let (_folder, path, file) = file("{\n  // Mine\n  \"theme_mode\": \"dark\"\n}\n");
+        file.save(&changed()).expect("save");
+        let saved = fs::read_to_string(&path).expect("read");
+        let start = format!(
+            "{{\n  \"$schema\": \"{}\",\n  // Mine\n  \"theme_mode\": \"dark\",\n",
+            schema::SETTINGS
+        );
+        assert!(saved.starts_with(&start), "{saved}");
     }
 
     #[test]

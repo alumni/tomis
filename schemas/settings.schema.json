@@ -1,0 +1,112 @@
+{
+  "type": "object",
+  "properties": {
+    "check_for_updates": {
+      "type": "boolean",
+      "description": "Whether to look for a newer version once a day. The button in the\nsettings does it at any time.",
+      "default": true
+    },
+    "fonts": {
+      "default": {
+        "application": null,
+        "monospace": null
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/FontSettings"
+        }
+      ]
+    },
+    "sidebar": {
+      "default": {
+        "collapsed": false,
+        "icon_size": "normal"
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/SidebarSettings"
+        }
+      ]
+    },
+    "theme_mode": {
+      "default": "system",
+      "description": "Whether the app is light or dark.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThemeModeChoice"
+        }
+      ]
+    }
+  },
+  "title": "Tomis settings",
+  "description": "The settings of Tomis. Anything that isn't mentioned is as usual.",
+  "allowComments": true,
+  "allowTrailingCommas": true,
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "FontSettings": {
+      "type": "object",
+      "properties": {
+        "application": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For everything that the other one isn't for.",
+          "default": null
+        },
+        "monospace": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For logs, commands, files and the terminal.",
+          "default": null
+        }
+      },
+      "description": "Names of font families. Without one, the usual font is used."
+    },
+    "SidebarSettings": {
+      "type": "object",
+      "properties": {
+        "collapsed": {
+          "type": "boolean",
+          "description": "Whether the sidebar shows only icons.",
+          "default": false
+        },
+        "icon_size": {
+          "default": "normal",
+          "description": "How big the icons are when the sidebar is collapsed. Next to names\nthey're always normal.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/IconSize"
+            }
+          ]
+        }
+      }
+    },
+    "IconSize": {
+      "type": "string",
+      "enum": [
+        "small",
+        "normal"
+      ]
+    },
+    "ThemeModeChoice": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "light",
+            "dark"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "system",
+          "description": "Whichever the system uses at the time."
+        }
+      ]
+    }
+  }
+}

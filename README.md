@@ -71,6 +71,7 @@ There's no file until something has changed. These are the usual settings:
 
 ```jsonc
 {
+  "$schema": "https://raw.githubusercontent.com/alumni/tomis/refs/heads/main/schemas/settings.schema.json",
   // Whether to do it once a day.
   "check_for_updates": true,
   // Names of fonts, or null for the usual ones.

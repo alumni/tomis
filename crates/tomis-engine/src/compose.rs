@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::{Stream, StreamExt as _, future, stream};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_saphyr::DuplicateKeyPolicy;
 use tokio::process::Command;
@@ -35,17 +36,17 @@ pub struct Membership {
 }
 
 /// Where a project comes from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     pub folder: PathBuf,
-    /// Later ones add to earlier ones. Never empty.
+    /// The Compose files. Later ones add to earlier ones. Never empty.
     pub files: Vec<PathBuf>,
     pub env_files: Vec<PathBuf>,
     /// The tool that started it. The others wouldn't find its containers.
     pub started_with: Option<ToolKind>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolKind {
     DockerCompose,

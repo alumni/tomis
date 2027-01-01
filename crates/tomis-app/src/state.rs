@@ -6,26 +6,31 @@ use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 
 use jiff::Timestamp;
+use schemars::JsonSchema;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use tomis_engine::compose::{Project, Source};
 
+use crate::schema;
 use crate::settings::write;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// What Tomis keeps for itself between runs. It writes this file anew whenever
+/// something changes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
+#[schemars(title = "Tomis state")]
 pub struct State {
     pub sidebar: SidebarState,
     pub update_check: UpdateCheck,
-    /// Of all engines.
+    /// The Compose projects that were used, with all engines.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     projects: Vec<KnownProject>,
 }
 
 /// A Compose project that stays listed when it has no containers.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 struct KnownProject {
-    /// The address of the one it was used with.
+    /// The address of the engine it was used with.
     engine: String,
     name: String,
     #[serde(flatten)]
@@ -61,10 +66,10 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SidebarState {
-    /// How wide it is when it's expanded, in pixels.
+    /// How wide the sidebar is when it's expanded, in pixels.
     pub width: u16,
 }
 
@@ -74,14 +79,24 @@ impl Default for SidebarState {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct UpdateCheck {
-    /// When the last one started, whether or not it worked.
+    /// When the last check started, whether or not it worked.
+    #[schemars(with = "Option<String>", extend("format" = "date-time"))]
     pub checked_at: Option<Timestamp>,
-    /// The latest release that's known. `None` if the last check didn't work,
+    /// The latest release that's known. Missing if the last check didn't work,
     /// unless an earlier one had already found an update.
     pub latest_version: Option<Version>,
+}
+
+/// What's in the file.
+#[derive(Serialize)]
+struct Contents<'a> {
+    #[serde(rename = "$schema")]
+    schema: &'static str,
+    #[serde(flatten)]
+    state: &'a State,
 }
 
 pub struct StateFile {
@@ -107,7 +122,10 @@ impl StateFile {
         let path = self.path.as_ref().ok_or(ErrorKind::NotFound)?;
         let mut state = self.load();
         change(&mut state);
-        let text = serde_json::to_string_pretty(&state)?;
+        let text = serde_json::to_string_pretty(&Contents {
+            schema: schema::STATE,
+            state: &state,
+        })?;
         write(path, &format!("{text}\n"))
     }
 }
@@ -141,6 +159,7 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             r#"{
+  "$schema": "SCHEMA",
   "sidebar": {
     "width": 240
   },
@@ -150,6 +169,7 @@ mod tests {
   }
 }
 "#
+            .replace("SCHEMA", schema::STATE)
         );
         for text in [
             "",

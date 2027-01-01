@@ -28,6 +28,12 @@ The Compose test is skipped if there's no Compose tool, unless
 `TOMIS_TEST_COMPOSE` is set. `cargo test -p tomis --test tour -- readme` makes
 the pictures in `docs`; it needs `shop-web` and similar names to be free.
 
+## Schemas
+
+After changing what's in `settings.json` or `state.json`, update `schemas`:
+
+    TOMIS_UPDATE_SCHEMAS=1 cargo test -p tomis schema
+
 ## Releasing
 
 Set the version in `Cargo.toml`, describe it in `CHANGELOG.md` and push both to

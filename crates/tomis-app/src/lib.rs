@@ -5,6 +5,7 @@ mod assets;
 mod fonts;
 mod format;
 mod runtime;
+mod schema;
 mod settings;
 mod state;
 mod stores;
