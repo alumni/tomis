@@ -13,7 +13,7 @@ publish = false
 tomis-engine = { path = "crates/tomis-engine" }
 tomis-terminal = { path = "crates/tomis-terminal" }
 tomis-testing = { path = "crates/tomis-testing" }
-gpui-kit = { version = "1.2", features = ["tree-sitter"] }
+gpui-kit = { version = "1.2", features = ["tree-sitter-yaml"] }
 bollard = "0.22"
 alacritty_terminal = "0.26"
 dirs = "7"

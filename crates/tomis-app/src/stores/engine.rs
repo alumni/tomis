@@ -19,6 +19,7 @@ use tomis_engine::{
 
 use super::jobs::Job;
 use crate::runtime;
+use crate::state::StateFile;
 
 /// Starting one container causes a burst of events; refresh once per burst.
 const SETTLE: Duration = Duration::from_millis(150);
@@ -45,11 +46,33 @@ pub enum Connection {
     Unavailable(Vec<Advice>),
 }
 
+/// A part of what there is to see about a container.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContainerTab {
+    Overview,
+    Logs,
+    Terminal,
+    Files,
+    Stats,
+    Inspect,
+}
+
+/// Something with a panel of its own.
+#[derive(Clone, Debug)]
+pub enum Place {
+    Container {
+        id: String,
+        /// `None` for whatever is shown first, or was before.
+        tab: Option<ContainerTab>,
+    },
+    Thing(Target),
+}
+
 /// How something the user asked for turned out.
 pub enum Notice {
     Done(SharedString),
-    /// The user wants to see a container, by its id.
-    Show(String),
+    /// The user wants to see something.
+    Show(Place),
     /// It worked, but not entirely.
     Warning {
         title: SharedString,
@@ -113,6 +136,7 @@ pub struct Pull {
 /// The engines on this machine, and what's on the one in use.
 pub struct EngineStore {
     environment: Environment,
+    state_file: StateFile,
     probes: Vec<Probe>,
     searching: bool,
     connection: Connection,
@@ -141,9 +165,10 @@ pub struct EngineStore {
 impl EventEmitter<Notice> for EngineStore {}
 
 impl EngineStore {
-    pub fn new(environment: Environment, cx: &mut Context<Self>) -> Self {
+    pub fn new(environment: Environment, state_file: StateFile, cx: &mut Context<Self>) -> Self {
         let mut store = Self {
             environment,
+            state_file,
             probes: Vec::new(),
             searching: false,
             connection: Connection::Searching,
@@ -225,7 +250,8 @@ impl EngineStore {
         self.problem = None;
         self.busy.clear();
         // Projects belong to the engine they were used with.
-        self.opened.clear();
+        let address = engine.endpoint().to_string();
+        self.opened = self.state_file.load().projects_of(&address);
         // Work goes on; dropping it would leave things half done.
         self.jobs
             .retain(|key, job| key.starts_with("machine:") || job.is_running());
@@ -456,9 +482,21 @@ impl EngineStore {
         });
     }
 
-    pub fn show_container(&mut self, id: &str, cx: &mut Context<Self>) {
-        cx.emit(Notice::Show(id.to_owned()));
+    pub fn show(&mut self, place: Place, cx: &mut Context<Self>) {
+        cx.emit(Notice::Show(place));
         cx.notify();
+    }
+
+    /// Keeps the projects that stay listed for the next time.
+    pub(super) fn save_projects(&self) {
+        let Some(engine) = self.current() else {
+            return;
+        };
+        let address = engine.endpoint().to_string();
+        // At worst they have to be opened again.
+        let _ = self
+            .state_file
+            .change(|state| state.set_projects_of(&address, &self.opened));
     }
 
     /// Tells everyone about a container that was just created.
@@ -469,7 +507,10 @@ impl EngineStore {
                 message: created.warnings.join("\n").into(),
             });
         }
-        cx.emit(Notice::Show(created.id));
+        cx.emit(Notice::Show(Place::Container {
+            id: created.id,
+            tab: None,
+        }));
         self.refresh();
     }
 

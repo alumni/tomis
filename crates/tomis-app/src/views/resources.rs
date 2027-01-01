@@ -31,7 +31,7 @@ use super::files::FilesView;
 use super::layers::LayersView;
 use super::list::{List, Row, Selected, compare_text};
 use super::{create, facts, pulls};
-use crate::stores::{EngineStore, key};
+use crate::stores::{EngineStore, Notice, Place, key};
 use crate::{format, runtime};
 
 /// Something on the engine, and the names of the containers that use it.
@@ -60,6 +60,22 @@ impl<T: Clone> Used<T> {
     fn by_text(&self) -> SharedString {
         self.by.join(", ").into()
     }
+}
+
+pub fn uses_image(container: &Container, image: &Image) -> bool {
+    let plain = |id: &str| id.trim_start_matches("sha256:").to_owned();
+    plain(&container.image_id) == plain(&image.id)
+}
+
+pub fn uses_volume(container: &Container, volume: &Volume) -> bool {
+    container.volumes.contains(&volume.name)
+}
+
+pub fn uses_network(container: &Container, network: &Network) -> bool {
+    container.networks.iter().any(|name| {
+        // Podman lists its default network under Docker's name.
+        *name == network.name || (name == "podman" && network.name == "bridge")
+    })
 }
 
 /// What the sections for images, volumes and networks differ in.
@@ -109,10 +125,7 @@ impl Row for Used<Image> {
     const WIDEST: usize = 0;
 
     fn all(store: &EngineStore) -> Vec<Self> {
-        let plain = |id: &str| id.trim_start_matches("sha256:").to_owned();
-        Self::list(store.images(), store, |container, image| {
-            plain(&container.image_id) == plain(&image.id)
-        })
+        Self::list(store.images(), store, uses_image)
     }
 
     fn key(&self) -> String {
@@ -228,9 +241,7 @@ impl Row for Used<Volume> {
     const WIDEST: usize = 0;
 
     fn all(store: &EngineStore) -> Vec<Self> {
-        Self::list(store.volumes(), store, |container, volume| {
-            container.volumes.contains(&volume.name)
-        })
+        Self::list(store.volumes(), store, uses_volume)
     }
 
     fn key(&self) -> String {
@@ -297,12 +308,7 @@ impl Row for Used<Network> {
     const WIDEST: usize = 0;
 
     fn all(store: &EngineStore) -> Vec<Self> {
-        Self::list(store.networks(), store, |container, network| {
-            container.networks.iter().any(|name| {
-                // Podman lists its default network under Docker's name.
-                *name == network.name || (name == "podman" && network.name == "bridge")
-            })
-        })
+        Self::list(store.networks(), store, uses_network)
     }
 
     fn key(&self) -> String {
@@ -484,7 +490,7 @@ pub struct ResourceView<R: Resource> {
     store: Entity<EngineStore>,
     list: Entity<List<R>>,
     panel: Option<(Entity<ResourcePanel<R>>, Subscription)>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl<R: Resource> ResourceView<R> {
@@ -515,6 +521,11 @@ impl<R: Resource> ResourceView<R> {
         });
         let subscriptions = [
             cx.observe(&store, Self::reload),
+            cx.subscribe_in(&store, window, |this, _, notice, window, cx| {
+                if let Notice::Show(Place::Thing(target)) = notice {
+                    this.show(&key(target), window, cx);
+                }
+            }),
             cx.subscribe_in(&list, window, |this, _, Selected(key), window, cx| {
                 this.select(key, window, cx);
             }),
@@ -524,6 +535,15 @@ impl<R: Resource> ResourceView<R> {
             list,
             panel: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Selects one that was asked for elsewhere, unless it's of another kind.
+    fn show(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = R::all(self.store.read(cx));
+        if rows.iter().any(|row| row.key() == key) {
+            self.list.update(cx, |list, cx| list.select(key, cx));
+            self.select(key, window, cx);
         }
     }
 

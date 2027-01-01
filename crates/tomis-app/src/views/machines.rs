@@ -240,6 +240,7 @@ impl MachinesView {
                 name.to_owned(),
                 state.unwrap_or_default(),
                 actions.unwrap_or_default(),
+                None,
                 close,
                 cx,
             ))

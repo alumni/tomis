@@ -183,7 +183,7 @@ impl PodsView {
             .map(|(part, container)| group::Member {
                 part,
                 container: Some(container.clone()),
-                actions: Vec::new(),
+                ..group::Member::default()
             })
             .collect();
         let top = if members.is_empty() {
@@ -199,6 +199,7 @@ impl PodsView {
                 pod.name.clone(),
                 pod.state.label(),
                 pod_actions(pod, &self.store, cx),
+                None,
                 close,
                 cx,
             ))

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use tomis_engine::compose::{Project, Source};
 
 use crate::settings::write;
 
@@ -16,6 +17,48 @@ use crate::settings::write;
 pub struct State {
     pub sidebar: SidebarState,
     pub update_check: UpdateCheck,
+    /// Of all engines.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    projects: Vec<KnownProject>,
+}
+
+/// A Compose project that stays listed when it has no containers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct KnownProject {
+    /// The address of the one it was used with.
+    engine: String,
+    name: String,
+    #[serde(flatten)]
+    source: Source,
+}
+
+impl State {
+    pub fn projects_of(&self, engine: &str) -> Vec<Project> {
+        let projects = self.projects.iter();
+        let projects = projects.filter(|project| project.engine == engine);
+        let projects = projects.map(|project| Project {
+            name: project.name.clone(),
+            source: Some(project.source.clone()),
+            containers: Vec::new(),
+        });
+        projects.collect()
+    }
+
+    pub fn set_projects_of(&mut self, engine: &str, projects: &[Project]) {
+        self.projects.retain(|project| project.engine != engine);
+        self.projects.extend(projects.iter().filter_map(|project| {
+            let source = project.source.as_ref()?;
+            // One that can't be written would keep the rest from being saved.
+            let paths = [&source.folder].into_iter().chain(&source.files);
+            let mut paths = paths.chain(&source.env_files);
+            let is_text = paths.all(|path| path.to_str().is_some());
+            is_text.then(|| KnownProject {
+                engine: engine.to_owned(),
+                name: project.name.clone(),
+                source: source.clone(),
+            })
+        }));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -71,6 +114,8 @@ impl StateFile {
 
 #[cfg(test)]
 mod tests {
+    use tomis_engine::compose::ToolKind;
+
     use super::*;
 
     #[test]
@@ -85,6 +130,7 @@ mod tests {
                 checked_at: Some("2026-12-31T12:00:00Z".parse().expect("a time")),
                 latest_version: Some(Version::new(0, 3, 0)),
             },
+            projects: Vec::new(),
         };
         // One part at a time, as the app does.
         file.change(|saved| saved.sidebar = state.sidebar)
@@ -115,6 +161,61 @@ mod tests {
         }
         file.change(|saved| *saved = state.clone()).expect("save");
         assert_eq!(file.load(), state);
+    }
+
+    #[test]
+    fn projects_are_kept_for_each_engine() {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let file = StateFile::new(Some(folder.path().join("state.json")));
+        let project = |name: &str, started_with| Project {
+            name: name.to_owned(),
+            source: Some(Source {
+                folder: "/srv/shop".into(),
+                files: vec!["/srv/shop/compose.yaml".into()],
+                env_files: vec!["/srv/shop/.env".into()],
+                started_with,
+            }),
+            containers: Vec::new(),
+        };
+        let here = [
+            project("shop", Some(ToolKind::PodmanCompose)),
+            project("blog", None),
+        ];
+        let there = [project("shop", Some(ToolKind::DockerCompose))];
+        let save = |engine: &str, projects: &[Project]| {
+            file.change(|state| state.set_projects_of(engine, projects))
+                .expect("save");
+        };
+        save("unix:///here", &here);
+        save("unix:///there", &there);
+        assert_eq!(file.load().projects_of("unix:///here"), here);
+        assert_eq!(file.load().projects_of("unix:///there"), there);
+        assert!(file.load().projects_of("unix:///elsewhere").is_empty());
+        save("unix:///here", &here[1..]);
+        assert_eq!(file.load().projects_of("unix:///here"), here[1..]);
+        assert_eq!(file.load().projects_of("unix:///there"), there);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_that_is_not_text_does_not_keep_the_rest_from_being_saved() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let odd = PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 0xff]));
+        let project = |folder: PathBuf| Project {
+            name: "shop".to_owned(),
+            source: Some(Source {
+                files: vec![folder.join("compose.yaml")],
+                folder,
+                env_files: Vec::new(),
+                started_with: None,
+            }),
+            containers: Vec::new(),
+        };
+        let mut state = State::default();
+        state.set_projects_of("engine", &[project(odd), project("/srv".into())]);
+        assert_eq!(state.projects_of("engine"), [project("/srv".into())]);
+        assert!(serde_json::to_string(&state).is_ok());
     }
 
     #[test]

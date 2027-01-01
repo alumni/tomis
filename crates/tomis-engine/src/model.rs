@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::net::IpAddr;
 
 use crate::compose::Membership;
 use bollard::models::{ContainerSummary, ContainerSummaryStateEnum, PortSummary};
@@ -61,11 +62,35 @@ pub struct Port {
     pub host: Option<u16>,
     pub container: u16,
     pub protocol: String,
+    /// Where it's published, unless that's this computer or everywhere.
+    pub address: Option<IpAddr>,
+}
+
+impl Port {
+    /// Where a browser finds it, if there's any chance that it does.
+    pub fn url(&self) -> Option<String> {
+        let port = self.host.filter(|_| self.protocol == "tcp")?;
+        let scheme = if self.container == 443 {
+            "https"
+        } else {
+            "http"
+        };
+        Some(match self.address {
+            None => format!("{scheme}://localhost:{port}"),
+            Some(IpAddr::V6(address)) => format!("{scheme}://[{address}]:{port}"),
+            Some(address) => format!("{scheme}://{address}:{port}"),
+        })
+    }
 }
 
 impl fmt::Display for Port {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(host) = self.host {
+            match self.address {
+                None => {}
+                Some(IpAddr::V6(address)) => write!(f, "[{address}]:")?,
+                Some(address) => write!(f, "{address}:")?,
+            }
             write!(f, "{host}→")?;
         }
         write!(f, "{}", self.container)?;
@@ -160,6 +185,10 @@ fn ports(ports: Vec<PortSummary>) -> Vec<Port> {
             protocol: port
                 .typ
                 .map_or_else(|| "tcp".to_owned(), |kind| kind.to_string()),
+            address: port
+                .ip
+                .and_then(|address| address.parse().ok())
+                .filter(|address: &IpAddr| !address.is_unspecified() && !address.is_loopback()),
         })
         .collect();
     let mut ports: Vec<_> = unique.into_iter().collect();
@@ -197,6 +226,34 @@ mod tests {
         let project = container.compose.as_ref().map(|compose| &*compose.project);
         assert_eq!(project, Some("shop"));
         assert!(container.state.is_running());
+    }
+
+    #[test]
+    fn published_ports_lead_to_an_address() {
+        let container = container(
+            r#"{"Id":"abc","Ports":[
+                {"IP":"0.0.0.0","PrivatePort":80,"PublicPort":8080,"Type":"tcp"},
+                {"IP":"::","PrivatePort":80,"PublicPort":8080,"Type":"tcp"},
+                {"IP":"127.0.0.1","PrivatePort":443,"PublicPort":8443,"Type":"tcp"},
+                {"IP":"192.168.1.5","PrivatePort":80,"PublicPort":8444,"Type":"tcp"},
+                {"IP":"fd00::1","PrivatePort":80,"PublicPort":8445,"Type":"tcp"},
+                {"IP":"0.0.0.0","PrivatePort":53,"PublicPort":9000,"Type":"udp"},
+                {"PrivatePort":9001,"Type":"tcp"}]}"#,
+        );
+        let urls: Vec<_> = container.ports.iter().map(Port::url).collect();
+        let urls: Vec<_> = urls.iter().map(Option::as_deref).collect();
+        assert_eq!(
+            urls,
+            [
+                Some("http://localhost:8080"),
+                Some("https://localhost:8443"),
+                Some("http://192.168.1.5:8444"),
+                Some("http://[fd00::1]:8445"),
+                None,
+                None
+            ]
+        );
+        assert_eq!(container.ports[2].to_string(), "192.168.1.5:8444→80");
     }
 
     #[test]

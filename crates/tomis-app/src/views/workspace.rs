@@ -18,7 +18,7 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, div, img, px, relative,
 };
 use tomis_engine::resources::{Image, Network, Volume};
-use tomis_engine::{Advice, Engine, EngineKind, machine};
+use tomis_engine::{Advice, Engine, EngineKind, Target, machine};
 
 use super::containers::ContainersView;
 use super::machines::MachinesView;
@@ -30,7 +30,7 @@ use crate::appearance;
 use crate::assets::APP_ICON;
 use crate::settings::{IconSize, Settings, SettingsFile, SidebarSettings};
 use crate::state::{SidebarState, StateFile};
-use crate::stores::{Connection, EngineStore, Notice, Updates};
+use crate::stores::{Connection, EngineStore, Notice, Place, Updates};
 
 const VERSION: &str = concat!("Tomis ", env!("CARGO_PKG_VERSION"));
 
@@ -151,9 +151,14 @@ impl Workspace {
             cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.subscribe_in(&store, window, |this, _, notice, window, cx| {
                 let notification = match notice {
-                    Notice::Show(_) => {
+                    Notice::Show(place) => {
                         // The list selects it as soon as it's there.
-                        this.section = Section::Containers;
+                        this.section = match place {
+                            Place::Container { .. } => Section::Containers,
+                            Place::Thing(Target::Image(_)) => Section::Images,
+                            Place::Thing(Target::Volume(_)) => Section::Volumes,
+                            Place::Thing(Target::Network(_)) => Section::Networks,
+                        };
                         cx.notify();
                         return;
                     }

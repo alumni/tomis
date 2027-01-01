@@ -79,7 +79,7 @@ pub fn open_window(
         ..TitleBar::window_options()
     };
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
-        let store = cx.new(|cx| stores::EngineStore::new(environment, cx));
+        let store = cx.new(|cx| stores::EngineStore::new(environment, settings.state_file(), cx));
         let updates = cx.new(|_| stores::Updates::new(settings.state_file()));
         cx.new(|cx| views::Workspace::new(store, updates, settings, window, cx))
     });

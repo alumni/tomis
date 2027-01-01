@@ -8,6 +8,15 @@ line, because GitHub would show the line breaks.
 - With podman-compose, a project also shows the services that are in a profile, and each of them can be pulled or brought up by itself.
 - Taking a project down also removes the containers of services that are in a profile. They were left running before.
 - The daily check for updates can be turned off in the settings. The button there still checks at any time.
+- A project's new Logs tab shows what all its services print, in the order of time. It can be searched and narrowed down to some of the services.
+- A project's new Stats tab shows how much CPU, memory, network and disk each service uses, and all of them together.
+- A project's new Resources tab lists its volumes, networks and images, and leads to them.
+- A project's new Configuration tab shows its Compose files put together, with variables filled in. Secrets that come from variables can be read there.
+- Each service of a project shows its image, its profiles and its ports, which open in the browser. Its container can be started, stopped and restarted there, and its logs or a terminal are one click away.
+- A project can be brought up with options: recreate all containers, get newer images, start profiles, and remove the containers of services that aren't in its files any more.
+- A project's folder and Compose files can be opened with the system's own apps.
+- Projects stay in the list after Tomis is closed or another engine is used, even if they have no containers.
+- A port that's only published on one address shows that address.
 
 ## 0.3.1 - 2026-12-31
 

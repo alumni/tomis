@@ -7,14 +7,14 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Window};
+use gpui_kit::{App, SharedString, Window};
 
 type Run = dyn Fn(&mut Window, &mut App);
 
 #[derive(Clone)]
 pub struct Action {
     id: &'static str,
-    label: &'static str,
+    label: SharedString,
     icon: IconName,
     enabled: bool,
     is_danger: bool,
@@ -26,14 +26,14 @@ pub struct Action {
 impl Action {
     pub fn new(
         id: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         icon: IconName,
         enabled: bool,
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             id,
-            label,
+            label: label.into(),
             icon,
             enabled,
             is_danger: false,
@@ -55,7 +55,7 @@ impl Action {
     pub fn button(self) -> Button {
         Button::new(self.id)
             .icon(self.icon)
-            .tooltip(self.label)
+            .tooltip(self.label.clone())
             .accessibility_label(self.label)
             .ghost()
             .small()

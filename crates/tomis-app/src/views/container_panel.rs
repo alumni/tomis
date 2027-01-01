@@ -26,7 +26,7 @@ use super::files::FilesView;
 use super::logs::LogView;
 use super::shell::Shell;
 use super::stats::StatsView;
-use crate::stores::EngineStore;
+use crate::stores::{ContainerTab as Tab, EngineStore};
 use crate::{format, runtime};
 
 /// Offered as buttons. The rest is in the menu next to them.
@@ -38,37 +38,14 @@ const BUTTONS: &[ContainerAction] = &[
 ];
 const MENU: &[ContainerAction] = &[ContainerAction::Pause, ContainerAction::Kill];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tab {
-    Overview,
-    Logs,
-    Terminal,
-    Files,
-    Stats,
-    Inspect,
-}
-
-impl Tab {
-    const ALL: [Self; 6] = [
-        Self::Overview,
-        Self::Logs,
-        Self::Terminal,
-        Self::Files,
-        Self::Stats,
-        Self::Inspect,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Overview => "Overview",
-            Self::Logs => "Logs",
-            Self::Terminal => "Terminal",
-            Self::Files => "Files",
-            Self::Stats => "Stats",
-            Self::Inspect => "Inspect",
-        }
-    }
-}
+const TABS: [(Tab, &str); 6] = [
+    (Tab::Overview, "Overview"),
+    (Tab::Logs, "Logs"),
+    (Tab::Terminal, "Terminal"),
+    (Tab::Files, "Files"),
+    (Tab::Stats, "Stats"),
+    (Tab::Inspect, "Inspect"),
+];
 
 /// The user is done with the panel.
 pub struct Closed;
@@ -177,7 +154,7 @@ impl ContainerPanel {
                 let engine = self.engine.clone();
                 let id = self.container.id.clone();
                 let running = self.container.state.is_running();
-                self.logs = Some(cx.new(|cx| LogView::new(engine, id, running, window, cx)));
+                self.logs = Some(cx.new(|cx| LogView::of_one(engine, id, running, window, cx)));
             }
             Tab::Files if self.files.is_none() => {
                 let owner = Owner::Container(self.container.id.clone());
@@ -298,16 +275,16 @@ impl ContainerPanel {
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = Tab::ALL.iter().position(|tab| *tab == self.tab);
+        let selected = TABS.iter().position(|(tab, _)| *tab == self.tab);
         TabBar::new("container-tabs")
             .underline()
             .small()
             .px_4()
             .selected_index(selected.unwrap_or_default())
             .on_click(cx.listener(|this, index: &usize, window, cx| {
-                this.show(Tab::ALL[*index], window, cx);
+                this.show(TABS[*index].0, window, cx);
             }))
-            .children(Tab::ALL.map(|tab| TabItem::new().label(tab.label())))
+            .children(TABS.map(|(_, label)| TabItem::new().label(label)))
     }
 
     fn overview(&self, cx: &App) -> AnyElement {

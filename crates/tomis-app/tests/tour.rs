@@ -2,9 +2,10 @@
 //!
 //! `cargo test -p tomis --test tour` writes to `target/tour`. Add `-- ` and the
 //! name of a part to run only that: containers, settings, stats, create,
-//! projects, pods, machines, resources or reconnect. The part called readme
+//! projects, project-tabs, pods, machines, resources or reconnect. The part called readme
 //! makes the pictures in `docs`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,9 +13,9 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, App, HeadlessAppContext, MouseButton, Window};
+use gpui_kit::{AnyWindowHandle, App, HeadlessAppContext, MouseButton, Window, px, size};
 use tomis::SettingsFile;
-use tomis_engine::compose::{ComposeAction, Project, Source, Tools};
+use tomis_engine::compose::{ComposeAction, Project, Source, Tools, UpOptions};
 use tomis_engine::{EngineKind, Environment, Target};
 use tomis_testing::Sandbox;
 
@@ -155,6 +156,15 @@ impl Tour {
         self.update(|window, cx| {
             window.press(all, cx);
             window.input(text, cx);
+        });
+        self.step();
+    }
+
+    fn resize(&mut self, width: f32, height: f32) {
+        self.update(|window, cx| {
+            window.resize(size(px(width), px(height)));
+            // Nobody else says so when there's no screen.
+            window.bounds_changed(cx);
         });
         self.step();
     }
@@ -456,6 +466,7 @@ fn main() {
         ["stats"] => stats(),
         ["create"] => create(),
         ["projects"] => projects(),
+        ["project-tabs"] => project_tabs(),
         ["pods"] => pods(),
         ["readme"] => readme(),
         #[cfg(unix)]
@@ -471,6 +482,7 @@ fn main() {
             stats();
             create();
             projects();
+            project_tabs();
             pods();
             #[cfg(unix)]
             machines();
@@ -647,6 +659,190 @@ fn projects() {
     assert!(kept.is_ok(), "the volume must stay unless it's ticked");
 }
 
+/// Looks at everything there is about a project with several services, and
+/// brings it up in another way after its file has changed.
+fn project_tabs() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.engine();
+    let file = sandbox.compose_file("store");
+    let source = Source::open(&file).expect("open the file");
+    let name = source.likely_name();
+    let tools = sandbox.block_on(Tools::find(engine.info().kind));
+    if tools.problem(Some(&source)).is_some() {
+        println!("no Compose tool, so there's no project to look at");
+        return;
+    }
+    let image = std::env::var("TOMIS_TEST_IMAGE").expect("TOMIS_TEST_IMAGE is set");
+    let (label, id) = sandbox.label();
+    let write = |services: &[(&str, &str)]| {
+        let text = std::fs::read_to_string(&file).expect("read the file");
+        let rest = &text[text.find("\nvolumes:").expect("there are volumes")..];
+        let services = services.iter().map(|(service, more)| {
+            let script = format!("while true; do echo {service} is at work; sleep 1; done");
+            format!(
+                "  {service}:
+    image: {image}
+    command: [sh, -c, '{script}']
+    stop_grace_period: 0s
+    labels: {{ {label}: \"{id}\" }}
+    {more}
+"
+            )
+        });
+        let services: String = services.collect();
+        std::fs::write(&file, format!("services:\n{services}{rest}")).expect("write the file");
+    };
+    let web = ("web", "ports: ['80', '443']");
+    let worker = ("worker", "volumes: ['data:/data']");
+    let debug = ("debug", "profiles: [debug]");
+    write(&[web, worker, debug, ("old", "")]);
+    let up = ComposeAction::Up(UpOptions::default());
+    let output = tools.run(&source, None, up, engine.endpoint());
+    let output: Vec<_> = sandbox.block_on(output.collect());
+    assert!(output.iter().all(Result::is_ok), "{output:#?}");
+    let services = || {
+        let containers = sandbox.block_on(engine.containers()).expect("list");
+        let containers = containers.into_iter();
+        let services = containers.filter_map(|container| {
+            let compose = container.compose.filter(|one| one.project == name)?;
+            let state = container.state.is_running();
+            Some((compose.service, (container.id, state)))
+        });
+        services.collect::<BTreeMap<_, _>>()
+    };
+    let before = services();
+    assert_eq!(before.keys().collect::<Vec<_>>(), ["old", "web", "worker"]);
+
+    let mut tour = Tour::start(Environment::current());
+    tour.click_label("Projects");
+    tour.click_label(&name);
+    tour.wait_for("the services", |window, _| {
+        let label = "Up: create and start it, and what it depends on";
+        window.find_all_by_label(label).len() == 4
+    });
+    tour.pause();
+    tour.save("project-services");
+    tour.resize(720., 480.);
+    tour.pause();
+    tour.save("project-services-least");
+    // Even the last button of a row fits, whatever else the row has.
+    tour.update(|window, _| {
+        let buttons = window.find_all_by_label("Open a terminal in it");
+        assert!(!buttons.is_empty());
+        for button in buttons {
+            let right = button.bounds().right();
+            assert!(right < px(705.), "a button ends at {right:?}");
+        }
+    });
+    tour.click_label("Stats");
+    tour.pause();
+    tour.save("project-stats-least");
+    tour.resize(1100., 720.);
+
+    tour.click_label("Logs");
+    tour.pause();
+    tour.save("project-logs");
+    tour.click("log-services");
+    tour.pause();
+    tour.save("project-logs-menu");
+    // The first is the choice in the menu, which is drawn last.
+    tour.update(|window, cx| {
+        let found = window.find_all_by_label("worker");
+        let target = found.last().expect("it's in the menu").bounds().center();
+        window.pointer_down(target, MouseButton::Left, cx);
+        window.pointer_up(target, MouseButton::Left, cx);
+    });
+    tour.pause();
+    tour.save("project-logs-one");
+
+    tour.click_label("Stats");
+    let start = Instant::now();
+    // Podman measures every 5 seconds, and rates need two measurements.
+    while start.elapsed() < Duration::from_secs(12) {
+        tour.step();
+    }
+    tour.save("project-stats");
+    tour.click_label("Resources");
+    tour.pause();
+    tour.save("project-resources");
+    tour.click_label("Configuration");
+    tour.pause();
+    tour.save("project-configuration");
+    tour.cx
+        .update(|cx| tomis::appearance::apply(ThemeMode::Dark, cx));
+    tour.click_label("Logs");
+    tour.pause();
+    tour.save("project-logs-dark");
+    tour.cx
+        .update(|cx| tomis::appearance::apply(ThemeMode::Light, cx));
+
+    tour.click_label("Resources");
+    tour.click_label(&format!("{name}_data"));
+    tour.wait_for("the volume's panel", |window, _| {
+        window.try_find("remove-resource").is_some()
+    });
+    tour.pause();
+    tour.save("project-volume");
+
+    write(&[web, worker, debug]);
+    tour.click_label("Projects");
+    tour.click("project-more");
+    tour.pause();
+    tour.save("project-more");
+    tour.click_label("Up with options…");
+    tour.click("up-recreate");
+    tour.click("up-leftovers");
+    tour.click("profile-debug");
+    tour.pause();
+    tour.save("project-options");
+    tour.close_dialog("ok");
+    tour.wait_for("the project to be up", |window, _| {
+        window
+            .try_find("project-down")
+            .is_some_and(|button| button.disabled() != Some(true))
+    });
+    let after = services();
+    assert_eq!(after.keys().collect::<Vec<_>>(), ["debug", "web", "worker"]);
+    assert!(after.values().all(|(_, is_running)| *is_running));
+    assert_ne!(after["web"].0, before["web"].0, "it must be another one");
+    tour.click_label("Services");
+    tour.pause();
+    tour.save("project-recreated");
+
+    tour.click_label("Show its logs");
+    tour.wait_for("the container's logs", |window, _| {
+        window.try_find("container-more").is_some() && window.try_find("search-logs").is_some()
+    });
+    tour.pause();
+    tour.save("project-to-logs");
+    tour.click_label("Projects");
+    tour.click("project-down");
+    tour.close_dialog("ok");
+    tour.wait_for("the project to be down", |window, _| {
+        window
+            .try_find("project-forget")
+            .is_some_and(|button| button.disabled() != Some(true))
+    });
+
+    // It's still there the next time.
+    let folder = tour.settings_folder.take().expect("it has its own");
+    drop(tour);
+    let settings = || SettingsFile::at(folder.path().join("settings.json"));
+    let mut tour = Tour::start_with(Environment::current(), settings());
+    tour.click_label("Projects");
+    tour.click_label(&name);
+    tour.click("project-forget");
+    tour.pause();
+    tour.save("project-forgotten");
+    drop(tour);
+    let mut tour = Tour::start_with(Environment::current(), settings());
+    tour.click_label("Projects");
+    tour.pause();
+    tour.update(|window, _| {
+        assert!(window.find_all_by_label(&name).is_empty());
+    });
+}
+
 /// Takes the pictures for the README. Only shows what it made itself, so the
 /// names are plain; it fails if they're taken.
 fn readme() {
@@ -694,7 +890,12 @@ x-podman:
     std::fs::write(&file, text).expect("write the Compose file");
     let source = Source::open(&file).expect("open the file");
     let tools = sandbox.block_on(Tools::find(engine.info().kind));
-    let output = tools.run(&source, None, ComposeAction::Up, engine.endpoint());
+    let output = tools.run(
+        &source,
+        None,
+        ComposeAction::Up(UpOptions::default()),
+        engine.endpoint(),
+    );
     let output: Vec<_> = sandbox.block_on(output.collect());
     assert!(output.iter().all(Result::is_ok), "{output:#?}");
 

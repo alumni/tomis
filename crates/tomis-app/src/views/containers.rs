@@ -20,7 +20,7 @@ use super::container_panel::{Closed, ContainerPanel};
 use super::list::{List, Row, Selected, compare_text};
 use super::{container_actions, create};
 use crate::format;
-use crate::stores::{EngineStore, Notice};
+use crate::stores::{ContainerTab, EngineStore, Notice, Place};
 
 const STATE: usize = 1;
 
@@ -149,8 +149,8 @@ pub struct ContainersView {
     /// The engine the panels belong to.
     endpoint: Option<Endpoint>,
     selected: Option<String>,
-    /// To be selected once it's in the list.
-    awaited: Option<String>,
+    /// To be selected once it's in the list, and what to show of it.
+    awaited: Option<(String, Option<ContainerTab>)>,
     /// The selected container's, and those with a shell that's still open.
     panels: HashMap<String, (Entity<ContainerPanel>, Subscription)>,
     _subscriptions: [Subscription; 3],
@@ -176,8 +176,8 @@ impl ContainersView {
                 this.reload(window, cx)
             }),
             cx.subscribe(&store, |this, _, notice, _| {
-                if let Notice::Show(id) = notice {
-                    this.awaited = Some(id.clone());
+                if let Notice::Show(Place::Container { id, tab }) = notice {
+                    this.awaited = Some((id.clone(), *tab));
                 }
             }),
             cx.subscribe_in(&list, window, |this, _, Selected(id), window, cx| {
@@ -212,12 +212,17 @@ impl ContainersView {
             self.selected = None;
             self.list.update(cx, |list, cx| list.clear_selection(cx));
         }
-        if let Some(id) = self
+        if let Some((id, tab)) = self
             .awaited
-            .take_if(|id| self.store.read(cx).container(id).is_some())
+            .take_if(|(id, _)| self.store.read(cx).container(id).is_some())
         {
             self.list.update(cx, |list, cx| list.select(&id, cx));
-            self.select(Some(id), window, cx);
+            self.select(Some(id.clone()), window, cx);
+            if let Some(tab) = tab
+                && let Some((panel, _)) = self.panels.get(&id)
+            {
+                panel.update(cx, |panel, cx| panel.show(tab, window, cx));
+            }
         }
         cx.notify();
     }

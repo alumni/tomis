@@ -2,11 +2,12 @@
 
 use std::collections::VecDeque;
 
-use futures::{Stream, StreamExt as _};
+use futures::{Stream, StreamExt as _, stream};
 use gpui_kit::{App, Context, SharedString, Task};
-use tomis_engine::Result;
-use tomis_engine::compose::{ComposeAction, Project, Source};
+use tomis_engine::compose::{ComposeAction, Configuration, Project, Source, UpOptions};
 use tomis_engine::machine::{self, Machine, MachineAction};
+use tomis_engine::model::Container;
+use tomis_engine::{ContainerAction, Engine, Error, Result};
 
 use super::EngineStore;
 use super::engine::Notice;
@@ -48,6 +49,30 @@ pub fn project_key(project: &Project) -> String {
 fn known_name(project: &Project) -> Option<&str> {
     let source = project.source.as_ref()?;
     source.started_with.map(|_| project.name.as_str())
+}
+
+/// Whether two are the same, even if one doesn't have its real name yet.
+pub fn has_same_files(a: &Project, b: &Project) -> bool {
+    let files = |project: &Project| project.source.clone().map(|source| source.files);
+    a.source.is_some() && files(a) == files(b)
+}
+
+/// Stops containers and removes them. Yields a line for each.
+async fn remove_all(engine: Engine, containers: Vec<Container>) -> Result<Vec<String>> {
+    let mut lines = Vec::new();
+    for container in containers {
+        if container.state.is_running() {
+            // Removing it ends it in any case, but not as gently.
+            let _ = engine
+                .run_action(&container.id, ContainerAction::Stop)
+                .await;
+        }
+        let removed = engine.remove_container(&container.id, false).await;
+        let name = container.name;
+        removed.map_err(|error| Error::Tool(format!("Couldn't remove {name}: {error}")))?;
+        lines.push(format!("Removed {name}"));
+    }
+    Ok(lines)
 }
 
 pub fn machine_key(name: &str) -> String {
@@ -156,11 +181,8 @@ impl EngineStore {
     pub fn projects(&self) -> Vec<Project> {
         let mut projects = Project::list(self.containers());
         for opened in &self.opened {
-            let is_listed = projects.iter().any(|project| {
-                let files = |project: &Project| project.source.clone().map(|source| source.files);
-                files(project) == files(opened)
-            });
-            if !is_listed {
+            let mut listed = projects.iter();
+            if !listed.any(|project| has_same_files(project, opened)) {
                 projects.push(opened.clone());
             }
         }
@@ -174,24 +196,33 @@ impl EngineStore {
             source: Some(source),
             containers: Vec::new(),
         };
-        let files = |project: &Project| project.source.clone().map(|source| source.files);
-        if let Some(listed) = self
-            .projects()
-            .into_iter()
-            .find(|listed| files(listed) == files(&project))
-        {
+        let mut listed = self.projects().into_iter();
+        if let Some(listed) = listed.find(|listed| has_same_files(listed, &project)) {
             project = listed;
-        } else {
-            self.opened.push(project.clone());
         }
+        self.keep_project(&project);
         cx.notify();
         project_key(&project)
+    }
+
+    /// Lets a project stay in the list when its last container goes, to be
+    /// started again.
+    fn keep_project(&mut self, project: &Project) {
+        let mut opened = self.opened.iter();
+        if !opened.any(|opened| has_same_files(opened, project)) {
+            self.opened.push(Project {
+                containers: Vec::new(),
+                ..project.clone()
+            });
+            self.save_projects();
+        }
     }
 
     /// Takes a project without containers off the list.
     pub fn forget_project(&mut self, project: &Project, cx: &mut Context<Self>) {
         let key = project_key(project);
         self.opened.retain(|opened| project_key(opened) != key);
+        self.save_projects();
         self.jobs.remove(&key);
         cx.notify();
     }
@@ -204,9 +235,13 @@ impl EngineStore {
         }
     }
 
-    /// Reads the services from a project's files. `None` while they can't be
-    /// used, which `project_problem` explains.
-    pub fn read_services(&self, project: &Project, cx: &App) -> Option<Task<Result<Vec<String>>>> {
+    /// Reads a project's files. `None` while they can't be used, which
+    /// `project_problem` explains.
+    pub fn read_configuration(
+        &self,
+        project: &Project,
+        cx: &App,
+    ) -> Option<Task<Result<Configuration>>> {
         if self.project_problem(project).is_some() {
             return None;
         }
@@ -214,12 +249,37 @@ impl EngineStore {
         let (tools, source) = (self.tools.clone()?, project.source.clone()?);
         let name = known_name(project).map(str::to_owned);
         Some(runtime::spawn(cx, async move {
-            tools.services(&source, name.as_deref(), &endpoint).await
+            tools
+                .configuration(&source, name.as_deref(), &endpoint)
+                .await
         }))
     }
 
     pub fn run_compose(
         &mut self,
+        project: &Project,
+        action: ComposeAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_compose_after(Vec::new(), project, action, cx);
+    }
+
+    /// Removes containers that the project's files don't describe any more,
+    /// then brings it up. The tools have an option for that, but podman-compose
+    /// either ignores it or removes containers that are still wanted.
+    pub fn up_without(
+        &mut self,
+        leftovers: Vec<Container>,
+        project: &Project,
+        options: UpOptions,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_compose_after(leftovers, project, ComposeAction::Up(options), cx);
+    }
+
+    fn run_compose_after(
+        &mut self,
+        leftovers: Vec<Container>,
         project: &Project,
         action: ComposeAction,
         cx: &mut Context<Self>,
@@ -230,22 +290,24 @@ impl EngineStore {
             return;
         };
         let title = match &action {
-            ComposeAction::Up => format!("Up {}", project.name),
+            ComposeAction::Up(_) => format!("Up {}", project.name),
             ComposeAction::UpService(service) => format!("Up {service} of {}", project.name),
             ComposeAction::Down { .. } => format!("Down {}", project.name),
             ComposeAction::Pull => format!("Pull {}", project.name),
             ComposeAction::PullService(service) => format!("Pull {service} of {}", project.name),
         };
         let output = tools.run(source, known_name(project), action, engine.endpoint());
-        let key = project_key(project);
-        // Stays in the list when its last container goes, to be started again.
-        if !self.opened.iter().any(|opened| project_key(opened) == key) {
-            self.opened.push(Project {
-                containers: Vec::new(),
-                ..project.clone()
-            });
-        }
-        self.start_job(key, title, output, cx, |_, _| {});
+        // The tool only starts once the containers are gone.
+        let mut output = Some(output);
+        let removing = stream::once(remove_all(engine.clone(), leftovers));
+        let output = removing.flat_map(move |removed| match removed {
+            Ok(lines) => stream::iter(lines.into_iter().map(Ok))
+                .chain(stream::iter(output.take()).flatten())
+                .left_stream(),
+            Err(error) => stream::iter([Err(error)]).right_stream(),
+        });
+        self.keep_project(project);
+        self.start_job(project_key(project), title, output, cx, |_, _| {});
     }
 
     /// `None` without Podman, or before it has answered.

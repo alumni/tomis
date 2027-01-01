@@ -1,11 +1,12 @@
 //! Runs against a real engine: `cargo test -p tomis-engine --test live -- --ignored`
 
+use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use tokio::io::AsyncWriteExt as _;
-use tomis_engine::compose::{ComposeAction, Project, Source, Tools};
+use tomis_engine::compose::{ComposeAction, Project, Source, Tools, UpOptions};
 use tomis_engine::create::{Draft, MountDraft, PortDraft, Restart};
 use tomis_engine::model::ContainerState;
 use tomis_engine::pods::PodState;
@@ -746,7 +747,7 @@ fn a_compose_project_goes_up_and_down() {
         volumes.iter().filter(ours).count()
     };
 
-    run(&source, None, ComposeAction::Up);
+    run(&source, None, ComposeAction::Up(UpOptions::default()));
     let up = project().expect("the project is recognised by its containers");
     assert_eq!(up.name, source.likely_name());
     assert_eq!(up.containers.len(), 1);
@@ -759,7 +760,11 @@ fn a_compose_project_goes_up_and_down() {
     assert!(project().is_none());
     assert_eq!(volumes(&up.name), 1, "volumes stay unless asked otherwise");
 
-    run(&source, Some(&up.name), ComposeAction::Up);
+    run(
+        &source,
+        Some(&up.name),
+        ComposeAction::Up(UpOptions::default()),
+    );
     run(&source, Some(&up.name), down(true));
     assert!(project().is_none());
     assert_eq!(volumes(&up.name), 0);
@@ -773,9 +778,18 @@ fn a_compose_project_goes_up_and_down() {
     profiles: [debug]
 ";
     std::fs::write(&file, text.replacen("services:\n", more, 1)).expect("add services");
-    let services = tools.services(&source, Some(&up.name), engine.endpoint());
-    let services = sandbox.block_on(services).expect("list the services");
+    let configuration = || {
+        let reading = tools.configuration(&source, Some(&up.name), engine.endpoint());
+        sandbox.block_on(reading).expect("read the configuration")
+    };
+    let read = configuration();
+    let services: Vec<_> = read.services.iter().map(|one| one.name.as_str()).collect();
     assert_eq!(services, ["debug", "idle", "web"]);
+    let debug = read.service("debug").expect("it's in the file");
+    assert_eq!(debug.profiles, ["debug"]);
+    let web = read.service("web").expect("it's in the file");
+    assert!(web.image.is_some());
+    assert!(read.text.contains("stop_grace_period"));
     // The one in a profile can be started by itself, and doesn't stay behind.
     for service in ["web", "debug"] {
         let action = ComposeAction::UpService(service.to_owned());
@@ -787,4 +801,44 @@ fn a_compose_project_goes_up_and_down() {
         run(&source, Some(&up.name), down(true));
         assert!(project().is_none());
     }
+
+    let members = || {
+        let project = project().expect("it's up");
+        let members = project.containers.into_iter().map(|container| {
+            let service = container.compose.as_ref().map(|one| one.service.clone());
+            (service.unwrap_or_default(), container)
+        });
+        members.collect::<BTreeMap<_, _>>()
+    };
+    let up_with = |options| run(&source, Some(&up.name), ComposeAction::Up(options));
+    up_with(UpOptions {
+        profiles: ["debug".to_owned()].into(),
+        ..UpOptions::default()
+    });
+    let first = members();
+    let names: Vec<_> = first.keys().map(String::as_str).collect();
+    assert_eq!(names, ["debug", "idle", "web"]);
+    up_with(UpOptions::default());
+    assert_eq!(members()["web"].id, first["web"].id, "nothing has changed");
+    up_with(UpOptions {
+        recreate: true,
+        ..UpOptions::default()
+    });
+    assert_ne!(members()["web"].id, first["web"].id);
+
+    // A service that goes from the file leaves its container behind.
+    std::fs::write(&file, &text).expect("remove the services");
+    let read = configuration();
+    for (service, container) in members() {
+        assert_eq!(read.is_leftover(&container), service != "web", "{service}");
+        if read.is_leftover(&container) {
+            let removing = engine.remove_container(&container.id, false);
+            sandbox.block_on(removing).expect("remove it");
+        }
+    }
+    up_with(UpOptions::default());
+    let members = members();
+    assert_eq!(members.len(), 1);
+    assert!(members["web"].state.is_running());
+    run(&source, Some(&up.name), down(true));
 }

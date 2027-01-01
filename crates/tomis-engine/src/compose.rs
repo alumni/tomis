@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::{Stream, StreamExt as _, future, stream};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_saphyr::DuplicateKeyPolicy;
 use tokio::process::Command;
 
@@ -35,7 +35,7 @@ pub struct Membership {
 }
 
 /// Where a project comes from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub folder: PathBuf,
     /// Later ones add to earlier ones. Never empty.
@@ -45,7 +45,8 @@ pub struct Source {
     pub started_with: Option<ToolKind>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ToolKind {
     DockerCompose,
     PodmanCompose,
@@ -154,12 +155,12 @@ impl Source {
 /// The little that must be known of a Compose file to name its profiles.
 #[derive(Deserialize)]
 struct ComposeFile {
-    services: Option<BTreeMap<String, Option<Service>>>,
+    services: Option<BTreeMap<String, Option<ServiceInFile>>>,
     include: Option<Vec<Include>>,
 }
 
 #[derive(Deserialize)]
-struct Service {
+struct ServiceInFile {
     profiles: Option<Vec<String>>,
 }
 
@@ -239,11 +240,90 @@ impl Project {
     }
 }
 
+/// What a project's files describe, once the Compose tool has put them
+/// together and filled in their variables.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Configuration {
+    /// In YAML, as the tool prints it.
+    pub text: String,
+    /// By name, whatever their profiles.
+    pub services: Vec<Service>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Service {
+    pub name: String,
+    /// `None` if it's built and has no name of its own. podman-compose also
+    /// keeps quiet about one that comes from another service with `extends`.
+    pub image: Option<String>,
+    /// It's only started with one of these, or by its name. Most have none.
+    pub profiles: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Printed {
+    services: Option<BTreeMap<String, Option<PrintedService>>>,
+}
+
+#[derive(Default, Deserialize)]
+struct PrintedService {
+    image: Option<String>,
+    profiles: Option<Vec<String>>,
+}
+
+impl Configuration {
+    fn parse(text: String) -> Result<Self> {
+        let printed: Printed = serde_saphyr::from_str(&text)
+            .map_err(|error| Error::Tool(format!("Its configuration can't be read: {error}")))?;
+        let services = printed.services.unwrap_or_default().into_iter();
+        let services = services.map(|(name, service)| {
+            let service = service.unwrap_or_default();
+            Service {
+                name,
+                image: service.image,
+                profiles: service.profiles.unwrap_or_default(),
+            }
+        });
+        Ok(Self {
+            services: services.collect(),
+            text,
+        })
+    }
+
+    pub fn service(&self, name: &str) -> Option<&Service> {
+        self.services.iter().find(|service| service.name == name)
+    }
+
+    pub fn profiles(&self) -> BTreeSet<&str> {
+        let profiles = self.services.iter().flat_map(|service| &service.profiles);
+        profiles.map(String::as_str).collect()
+    }
+
+    /// Whether a container is left over from a service that the files don't
+    /// have any more.
+    pub fn is_leftover(&self, container: &Container) -> bool {
+        container.compose.as_ref().is_some_and(|membership| {
+            !membership.service.is_empty() && self.service(&membership.service).is_none()
+        })
+    }
+}
+
+/// How to bring a project up, if not as usual.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpOptions {
+    /// Replaces all containers, not only those whose settings changed.
+    pub recreate: bool,
+    /// Looks for newer images, rather than only for missing ones.
+    pub pull: bool,
+    /// Also starts the services in these.
+    pub profiles: BTreeSet<String>,
+}
+
 /// Something only the Compose tools can do, as they need the files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ComposeAction {
     /// Creates and starts what's missing or changed.
-    Up,
+    Up(UpOptions),
     /// The same for one service and those it depends on.
     UpService(String),
     /// Removes the project's containers and networks.
@@ -331,24 +411,17 @@ impl Tools {
         }
     }
 
-    /// The names of the services in a project's files, sorted.
-    pub async fn services(
+    /// What a project's files come to.
+    pub async fn configuration(
         &self,
         source: &Source,
         project: Option<&str>,
         endpoint: &Endpoint,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Configuration> {
         let command = self
             .ready(source)?
-            .services_command(source, project, endpoint);
-        let names = process::output_of(command, QUERY_LIMIT).await?;
-        let names = names.lines().map(str::trim);
-        let mut names: Vec<_> = names
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect();
-        names.sort();
-        Ok(names)
+            .configuration_command(source, project, endpoint);
+        Configuration::parse(process::output_of(command, QUERY_LIMIT).await?)
     }
 
     /// The tool for a project whose files are all there.
@@ -403,10 +476,23 @@ impl Tool {
             ComposeAction::UpService(service) | ComposeAction::PullService(service) => {
                 self.add_profiles_of(service, &mut command, source);
             }
-            ComposeAction::Up | ComposeAction::Pull => {}
+            ComposeAction::Up(options) => add_profiles(&mut command, options.profiles.clone()),
+            ComposeAction::Pull => {}
         }
         match action {
-            ComposeAction::Up => command.args(["up", "--detach"]),
+            ComposeAction::Up(options) => {
+                command.args(["up", "--detach"]);
+                // podman-compose doesn't notice that an image has changed, and
+                // would keep the containers of the old one.
+                let must_recreate = options.pull && self.kind == ToolKind::PodmanCompose;
+                if options.recreate || must_recreate {
+                    command.arg("--force-recreate");
+                }
+                if options.pull {
+                    command.arg("--pull=always");
+                }
+                &mut command
+            }
             ComposeAction::UpService(service) => command.args(["up", "--detach"]).arg(service),
             ComposeAction::Down {
                 with_volumes: false,
@@ -418,7 +504,7 @@ impl Tool {
         command
     }
 
-    fn services_command(
+    fn configuration_command(
         &self,
         source: &Source,
         project: Option<&str>,
@@ -427,7 +513,7 @@ impl Tool {
         let mut command = self.base_command(source, project, endpoint);
         // Services outside the active profiles can be started by name too.
         self.add_all_profiles(&mut command, source);
-        command.args(["config", "--services"]);
+        command.arg("config");
         command
     }
 
@@ -528,6 +614,10 @@ mod tests {
         }
     }
 
+    fn plain_up() -> ComposeAction {
+        ComposeAction::Up(UpOptions::default())
+    }
+
     fn arguments(command: &Command) -> String {
         let arguments: Vec<_> = command.as_std().get_args().collect();
         arguments.join(" ".as_ref()).to_string_lossy().into_owned()
@@ -590,8 +680,7 @@ mod tests {
         for name in ["DOCKER_CONTEXT", "CONTAINER_CONNECTION"] {
             assert_eq!(environment[std::ffi::OsStr::new(name)], None, "{name}");
         }
-        let command =
-            tool(ToolKind::PodmanCompose).command(&source(), None, ComposeAction::Up, &endpoint);
+        let command = tool(ToolKind::PodmanCompose).command(&source(), None, plain_up(), &endpoint);
         assert_eq!(
             arguments(&command),
             "--no-ansi --file /srv/shop/compose.yaml --file /srv/extra.yaml \
@@ -622,6 +711,134 @@ mod tests {
             let pull = run(ComposeAction::PullService("web".to_owned()));
             assert!(pull.ends_with(" pull web"), "{pull}");
         }
+    }
+
+    #[test]
+    fn a_project_can_be_brought_up_in_other_ways() {
+        let endpoint = Endpoint::Unix("/run/engine.sock".into());
+        let run = |kind, options| {
+            let action = ComposeAction::Up(options);
+            arguments(&tool(kind).command(&source(), None, action, &endpoint))
+        };
+        let docker = ToolKind::DockerCompose;
+        let podman = ToolKind::PodmanCompose;
+        let recreate = UpOptions {
+            recreate: true,
+            ..UpOptions::default()
+        };
+        let pull = UpOptions {
+            pull: true,
+            ..UpOptions::default()
+        };
+        let profiles = UpOptions {
+            profiles: ["debug", "tools"].map(str::to_owned).into(),
+            ..UpOptions::default()
+        };
+        for (command, end) in [
+            (
+                run(docker, recreate.clone()),
+                "up --detach --force-recreate",
+            ),
+            (run(podman, recreate), "up --detach --force-recreate"),
+            (run(docker, pull.clone()), "up --detach --pull=always"),
+            (
+                run(podman, pull),
+                "up --detach --force-recreate --pull=always",
+            ),
+            (
+                run(docker, profiles.clone()),
+                "--profile=debug --profile=tools up --detach",
+            ),
+            (
+                run(podman, profiles),
+                "--profile=debug --profile=tools up --detach",
+            ),
+        ] {
+            let end = format!("--env-file /srv/shop/.env {end}");
+            assert!(command.ends_with(&end), "{command}");
+        }
+    }
+
+    #[test]
+    fn the_configuration_names_services_images_and_profiles() {
+        let docker = "name: shop
+services:
+  web:
+    image: nginx:1
+    networks:
+      default: null
+  debug:
+    profiles:
+      - tools
+      - debug
+    image: busybox
+  built:
+    build:
+      context: /srv/shop
+      dockerfile: Dockerfile
+networks:
+  default:
+    name: shop_default
+";
+        let podman = "services:
+  web:
+    image: nginx:1
+  debug:
+    image: busybox
+    profiles:
+    - tools
+    - debug
+  built:
+    build:
+      context: /srv/shop
+  empty: null
+volumes:
+  data: null
+
+";
+        let service = |name: &str, image: Option<&str>, profiles: &[&str]| Service {
+            name: name.to_owned(),
+            image: image.map(str::to_owned),
+            profiles: profiles.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        let services = [
+            service("built", None, &[]),
+            service("debug", Some("busybox"), &["tools", "debug"]),
+            service("web", Some("nginx:1"), &[]),
+        ];
+        let parse = |text: &str| Configuration::parse(text.to_owned()).expect("valid");
+        assert_eq!(parse(docker).services, services);
+        assert_eq!(parse(docker).text, docker);
+        let parsed = parse(podman);
+        assert_eq!(parsed.service("empty"), Some(&service("empty", None, &[])));
+        assert_eq!(parsed.services.len(), 4);
+        assert_eq!(parsed.service("debug"), Some(&services[1]));
+        assert_eq!(parsed.profiles(), ["debug", "tools"].into());
+        assert!(Configuration::parse("services: [".to_owned()).is_err());
+        assert!(parse("services: {}\n").services.is_empty());
+    }
+
+    #[test]
+    fn containers_of_services_that_are_gone_are_left_over() {
+        let configuration = Configuration {
+            services: vec![Service {
+                name: "web".to_owned(),
+                ..Service::default()
+            }],
+            ..Configuration::default()
+        };
+        let is_leftover = |labels: &str| {
+            let json = format!(r#"{{"Id":"abc","Labels":{{{labels}}}}}"#);
+            let container: bollard::models::ContainerSummary =
+                serde_json::from_str(&json).expect("valid summary");
+            configuration.is_leftover(&container.into())
+        };
+        let project = r#""com.docker.compose.project":"shop""#;
+        let service = r#""com.docker.compose.service""#;
+        assert!(!is_leftover(""));
+        assert!(!is_leftover(project), "nobody knows its service");
+        assert!(!is_leftover(&format!(r#"{project},{service}:"web""#)));
+        assert!(is_leftover(&format!(r#"{project},{service}:"old""#)));
     }
 
     /// Services in profiles, written in all the ways that Compose allows.
@@ -692,7 +909,7 @@ services:
     fn services_are_reached_whatever_their_profile() {
         let (_folder, source) = source_with_profiles();
         let endpoint = Endpoint::Unix("/run/engine.sock".into());
-        let list = |kind| arguments(&tool(kind).services_command(&source, None, &endpoint));
+        let list = |kind| arguments(&tool(kind).configuration_command(&source, None, &endpoint));
         let run = |kind, action| arguments(&tool(kind).command(&source, None, action, &endpoint));
         let down = || ComposeAction::Down {
             with_volumes: false,
@@ -704,9 +921,9 @@ services:
         let podman = ToolKind::PodmanCompose;
         let all = "--profile=all --profile=debug --profile=extra --profile=first --profile=tools";
         for (command, end) in [
-            (list(docker), "--profile * config --services".to_owned()),
+            (list(docker), "--profile * config".to_owned()),
             (run(docker, down()), "--profile * down".to_owned()),
-            (list(podman), format!("extra.yaml {all} config --services")),
+            (list(podman), format!("extra.yaml {all} config")),
             (run(podman, down()), format!("extra.yaml {all} down")),
             (
                 run(podman, up("shell")),
@@ -724,8 +941,8 @@ services:
             run(docker, up("shell")),
             run(docker, pull("two")),
             run(podman, up("web")),
-            run(docker, ComposeAction::Up),
-            run(podman, ComposeAction::Up),
+            run(docker, plain_up()),
+            run(podman, plain_up()),
             run(podman, ComposeAction::Pull),
         ] {
             assert!(!command.contains("--profile"), "{command}");
@@ -784,7 +1001,7 @@ services:
             found: vec![tool(ToolKind::DockerCompose)],
         };
         let endpoint = Endpoint::Unix("/run/engine.sock".into());
-        let output = tools.run(&source(), None, ComposeAction::Up, &endpoint);
+        let output = tools.run(&source(), None, plain_up(), &endpoint);
         let output: Vec<_> = output.collect().await;
         let [Err(error)] = output.as_slice() else {
             panic!("one error, not {output:?}");

@@ -8,7 +8,8 @@ use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, AsyncApp, Context, Hsla, Render, SharedString, Task, WeakEntity, Window, div, px, rgb,
+    App, AsyncApp, Context, Entity, Hsla, Render, SharedString, Subscription, Task, WeakEntity,
+    Window, div, px, rgb,
 };
 use tomis_engine::Engine;
 use tomis_engine::stats::{Rates, Usage};
@@ -35,7 +36,7 @@ fn rate(usage: &Usage, value: fn(&Rates) -> f64) -> Option<f64> {
     usage.rates.as_ref().map(value)
 }
 
-fn percent(value: f64) -> String {
+pub fn percent(value: f64) -> String {
     if value > 0. && value < 9.95 {
         format!("{value:.1} %")
     } else {
@@ -43,11 +44,11 @@ fn percent(value: f64) -> String {
     }
 }
 
-fn bytes(value: f64) -> String {
+pub fn bytes(value: f64) -> String {
     format::size(value.max(0.) as u64)
 }
 
-fn speed(value: f64) -> String {
+pub fn speed(value: f64) -> String {
     format!("{}/s", bytes(value))
 }
 
@@ -103,7 +104,8 @@ fn scale(largest: f64) -> f64 {
     step.unwrap_or(10.) * power
 }
 
-pub struct StatsView {
+/// Measures one container for as long as someone wants to know.
+pub struct UsageFeed {
     engine: Engine,
     container: String,
     running: bool,
@@ -113,9 +115,9 @@ pub struct StatsView {
     stream: Option<Task<()>>,
 }
 
-impl StatsView {
+impl UsageFeed {
     pub fn new(engine: Engine, container: String, running: bool, cx: &mut Context<Self>) -> Self {
-        let mut view = Self {
+        let mut feed = Self {
             engine,
             container,
             running: false,
@@ -123,8 +125,17 @@ impl StatsView {
             error: None,
             stream: None,
         };
-        view.set_running(running, cx);
-        view
+        feed.set_running(running, cx);
+        feed
+    }
+
+    /// The last measurement, if there was one.
+    pub fn latest(&self) -> Option<&Usage> {
+        self.usage.back()
+    }
+
+    pub fn error(&self) -> Option<&SharedString> {
+        self.error.as_ref()
     }
 
     /// Goes on measuring when a stopped container starts.
@@ -179,25 +190,46 @@ impl StatsView {
         }
         true
     }
+}
+
+pub struct StatsView {
+    feed: Entity<UsageFeed>,
+    _feed: Subscription,
+}
+
+impl StatsView {
+    pub fn new(engine: Engine, container: String, running: bool, cx: &mut Context<Self>) -> Self {
+        let feed = cx.new(|cx| UsageFeed::new(engine, container, running, cx));
+        Self {
+            _feed: cx.observe(&feed, |_, _, cx| cx.notify()),
+            feed,
+        }
+    }
+
+    pub fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
+        self.feed
+            .update(cx, |feed, cx| feed.set_running(running, cx));
+    }
 
     fn chart(&self, measure: &'static Measure, cx: &App) -> impl IntoElement + use<> {
+        let feed = self.feed.read(cx);
         // All charts start with the first measurement that has rates, so that
         // they cover the same time.
-        let points: Vec<_> = self
+        let points: Vec<_> = feed
             .usage
             .iter()
             .filter(|usage| usage.rates.is_some())
             .filter_map(|usage| Some((usage.time, (measure.value)(usage)?)))
             .collect();
         let largest = points.iter().map(|(_, value)| *value).fold(0., f64::max);
-        let current = self.usage.back().and_then(measure.value);
+        let current = feed.latest().and_then(measure.value);
         let text: SharedString = match current {
-            _ if !self.running => "–".into(),
+            _ if !feed.running => "–".into(),
             Some(value) => (measure.format)(value).into(),
             None => "Measuring…".into(),
         };
-        let limit = self.usage.back().and_then(|usage| usage.memory_limit);
-        let limit = limit.filter(|_| measure.title == "Memory" && self.running);
+        let limit = feed.latest().and_then(|usage| usage.memory_limit);
+        let limit = limit.filter(|_| measure.title == "Memory" && feed.running);
         let color = color(cx);
         v_flex()
             .flex_1()
@@ -257,7 +289,8 @@ fn color(cx: &App) -> Hsla {
 
 impl Render for StatsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.running && self.usage.is_empty() {
+        let feed = self.feed.read(cx);
+        if !feed.running && feed.usage.is_empty() {
             return facts::notice("The container must be running to be measured.", cx);
         }
         let row = |measures: &'static [Measure]| {
@@ -274,7 +307,7 @@ impl Render for StatsView {
             .id("stats")
             .size_full()
             .overflow_y_scrollbar()
-            .children(self.error.clone().map(|error| facts::error(error, cx)))
+            .children(feed.error.clone().map(|error| facts::error(error, cx)))
             .child(v_flex().p_4().gap_4().children(rows))
             .into_any_element()
     }
