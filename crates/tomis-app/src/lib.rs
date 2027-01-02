@@ -90,6 +90,7 @@ pub fn run() {
         let goes_to_tray = settings.load().unwrap_or_default().close_to_tray;
         let is_hidden = std::env::args_os().any(|argument| argument == login::HIDDEN);
         start(Environment::current(), settings, cx);
+        login::renew();
         let opening = if is_hidden && goes_to_tray {
             background::start_hidden(cx);
             None
