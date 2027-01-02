@@ -30,4 +30,5 @@ mod shell;
 mod stats;
 mod workspace;
 
+pub use bottom_panel::BottomPanel;
 pub use workspace::Workspace;

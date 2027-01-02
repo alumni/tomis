@@ -33,11 +33,11 @@ use super::pods::PodsView;
 use super::projects::ProjectsView;
 use super::resources::{ResourceView, Used};
 use super::settings::{self, LATEST_RELEASE};
-use crate::appearance;
 use crate::assets::APP_ICON;
 use crate::settings::{IconSize, Settings, SettingsFile};
 use crate::state::{PanelState, SidebarState, StateFile};
 use crate::stores::{Connection, EngineStore, Notice, Place, Updates};
+use crate::{appearance, background};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -216,8 +216,6 @@ pub struct Workspace {
     machines: Entity<MachinesView>,
     /// At the bottom, with the terminals.
     panel: Entity<BottomPanel>,
-    /// Hiding it keeps what's in it.
-    is_panel_open: bool,
     /// How the height is shared between the details and the panel.
     heights: Entity<ResizableState>,
     /// How far the pointer has gone with the corner.
@@ -229,6 +227,7 @@ impl Workspace {
     pub fn new(
         store: Entity<EngineStore>,
         updates: Entity<Updates>,
+        panel: Entity<BottomPanel>,
         settings_file: SettingsFile,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -246,14 +245,15 @@ impl Workspace {
         updates.update(cx, |updates, cx| {
             updates.set_automatic(settings.check_for_updates, cx);
         });
+        background::set_close_to_tray(settings.close_to_tray, cx);
         let state_file = settings_file.state_file();
         let state = state_file.load();
-        let panel = cx.new(|_| BottomPanel::default());
+        // It may have been in a window before.
+        panel.update(cx, |panel, cx| panel.attach(window, cx));
         let heights = cx.new(|_| ResizableState::default());
         let subscriptions = [
             cx.observe(&heights, |_, _, cx| cx.notify()),
             cx.subscribe(&panel, |this, _, _: &Hide, cx| {
-                this.is_panel_open = false;
                 // The corner goes with it, wherever the pointer is.
                 this.corner = ResizeHandleState::Idle;
                 cx.notify();
@@ -316,7 +316,6 @@ impl Workspace {
             pods: cx.new(|cx| PodsView::new(store.clone(), window, cx)),
             machines: cx.new(|cx| MachinesView::new(store.clone(), window, cx)),
             panel,
-            is_panel_open: false,
             heights,
             corner: ResizeHandleState::Idle,
             store,
@@ -345,6 +344,7 @@ impl Workspace {
         self.updates.update(cx, |updates, cx| {
             updates.set_automatic(self.settings.check_for_updates, cx);
         });
+        background::set_close_to_tray(self.settings.close_to_tray, cx);
         self.save_settings(window, cx);
         cx.notify();
     }
@@ -519,16 +519,20 @@ impl Workspace {
     ) {
         self.panel.update(cx, |panel, cx| {
             panel.open_terminal(folder, window, cx);
+            // It stays empty if there's no shell to start.
+            panel.is_open = !panel.is_empty();
         });
-        // It stays empty if there's no shell to start.
-        self.is_panel_open = !self.panel.read(cx).is_empty();
         cx.notify();
+    }
+
+    fn is_panel_open(&self, cx: &App) -> bool {
+        self.panel.read(cx).is_open
     }
 
     /// Shows or hides the panel. What runs in it goes on.
     pub fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_panel_open {
-            self.is_panel_open = false;
+        if self.is_panel_open(cx) {
+            self.panel.update(cx, |panel, _| panel.is_open = false);
             // The corner goes with it.
             self.corner = ResizeHandleState::Idle;
             cx.notify();
@@ -536,19 +540,21 @@ impl Workspace {
             let folder = self.terminal_folder(cx);
             self.open_terminal(folder, window, cx);
         } else {
-            self.is_panel_open = true;
-            self.panel.update(cx, |panel, cx| panel.focus(window, cx));
+            self.panel.update(cx, |panel, cx| {
+                panel.is_open = true;
+                panel.focus(window, cx);
+            });
             cx.notify();
         }
     }
 
     /// Keeps the height that the panel was dragged to.
-    fn panel_resized(&mut self, height: Pixels) {
+    fn panel_resized(&mut self, height: Pixels, cx: &App) {
         let (least, most) = PANEL_HEIGHTS;
         let panel = PanelState {
             height: f32::from(height.round().clamp(least, most)) as u16,
         };
-        if self.is_panel_open && panel != self.panel_state {
+        if self.is_panel_open(cx) && panel != self.panel_state {
             self.panel_state = panel;
             // At worst it has the earlier height at the next start.
             let _ = self.state_file.change(|state| state.panel = panel);
@@ -556,7 +562,8 @@ impl Workspace {
     }
 
     fn panel_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = if self.is_panel_open {
+        let is_open = self.is_panel_open(cx);
+        let label = if is_open {
             "Hide the terminals"
         } else {
             "Show the terminals"
@@ -567,15 +574,15 @@ impl Workspace {
             .icon(IconName::SquareTerminal)
             .tooltip(label)
             .accessibility_label(label)
-            .aria_expanded(self.is_panel_open)
-            .selected(self.is_panel_open)
+            .aria_expanded(is_open)
+            .selected(is_open)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)))
     }
 
     /// How high the panel really is, which depends on the window too.
     fn panel_height(&self, cx: &App) -> Option<Pixels> {
         let height = self.heights.read(cx).sizes().get(1).copied();
-        height.filter(|_| self.is_panel_open)
+        height.filter(|_| self.is_panel_open(cx))
     }
 
     /// Starts dragging the sidebar's edge, or the corner.
@@ -684,7 +691,7 @@ impl Workspace {
         if edge.with_panel
             && let Some(height) = self.panel_height(cx)
         {
-            self.panel_resized(height);
+            self.panel_resized(height, cx);
         }
         if self.settings.sidebar.collapsed != edge.was_collapsed {
             self.save_settings(window, cx);
@@ -1002,7 +1009,8 @@ impl Render for Workspace {
                                         else {
                                             return;
                                         };
-                                        workspace.update(cx, |this, _| this.panel_resized(height));
+                                        workspace
+                                            .update(cx, |this, cx| this.panel_resized(height, cx));
                                     })
                                     .child(
                                         resizable_panel()
@@ -1013,7 +1021,7 @@ impl Render for Workspace {
                                         resizable_panel()
                                             .size(panel_height)
                                             .size_range(least_height..most_height)
-                                            .visible(self.is_panel_open)
+                                            .visible(self.is_panel_open(cx))
                                             .child(self.panel.clone()),
                                     ),
                             )

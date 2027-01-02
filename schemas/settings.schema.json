@@ -6,6 +6,11 @@
       "description": "Whether to look for a newer version once a day. The button in the\nsettings does it at any time.",
       "default": true
     },
+    "close_to_tray": {
+      "type": "boolean",
+      "description": "Whether Tomis keeps running when its window is closed, with an icon in the\ntray. Without a tray, it quits in any case.",
+      "default": true
+    },
     "fonts": {
       "default": {
         "application": null,

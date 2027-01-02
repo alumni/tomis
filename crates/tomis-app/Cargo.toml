@@ -69,8 +69,16 @@ reqwest = { workspace = true, features = ["native-tls"] }
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 reqwest = { workspace = true, features = ["rustls"] }
 
-# For the icon of windows on X11.
+# The icon in the tray.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies.tray-icon]
+workspace = true
+
+# The icons of windows on X11, and in the tray.
 [target.'cfg(target_os = "linux")'.dependencies]
+image.workspace = true
+ksni.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
 image.workspace = true
 
 [build-dependencies]

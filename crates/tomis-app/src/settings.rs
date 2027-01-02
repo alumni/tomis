@@ -39,6 +39,9 @@ pub struct Settings {
     /// Whether to look for a newer version once a day. The button in the
     /// settings does it at any time.
     pub check_for_updates: bool,
+    /// Whether Tomis keeps running when its window is closed, with an icon in the
+    /// tray. Without a tray, it quits in any case.
+    pub close_to_tray: bool,
     pub fonts: FontSettings,
     pub sidebar: SidebarSettings,
     /// Whether the app is light or dark.
@@ -49,6 +52,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             check_for_updates: true,
+            close_to_tray: true,
             fonts: FontSettings::default(),
             sidebar: SidebarSettings::default(),
             theme_mode: ThemeModeChoice::default(),
@@ -102,6 +106,7 @@ pub enum ThemeModeChoice {
 }
 
 /// Where the settings are. Problems with it are described for the user.
+#[derive(Clone)]
 pub struct SettingsFile {
     /// `None` if the system has no place for it.
     path: Option<PathBuf>,
@@ -249,6 +254,7 @@ mod tests {
     fn changed() -> Settings {
         Settings {
             check_for_updates: false,
+            close_to_tray: false,
             fonts: FontSettings {
                 application: Some("Lato".into()),
                 monospace: None,
@@ -284,6 +290,7 @@ mod tests {
             r#"{
   "$schema": "SCHEMA",
   "check_for_updates": false,
+  "close_to_tray": false,
   "fonts": {
     "application": "Lato",
     "monospace": null
@@ -338,6 +345,7 @@ mod tests {
         "collapsed": true,
     },
     "check_for_updates": false,
+    "close_to_tray": false,
     "fonts": {
         "application": "Lato",
         "monospace": null,

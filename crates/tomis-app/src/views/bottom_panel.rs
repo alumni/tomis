@@ -15,7 +15,8 @@ use gpui_kit::{
 
 use super::local_shell::{Ended, LocalShell, Session};
 
-/// The panel has nothing left to show, or the user is done with it.
+/// The panel has hidden itself, because it has nothing left to show or the user
+/// is done with it.
 pub struct Hide;
 
 struct Tab {
@@ -24,7 +25,8 @@ struct Tab {
     folder: SharedString,
     /// What the program in it calls it. Shells say where they are.
     title: Option<SharedString>,
-    _subscriptions: [Subscription; 2],
+    _ended: Subscription,
+    _renamed: Subscription,
 }
 
 /// More of a title than this is cut off.
@@ -57,6 +59,8 @@ impl Tab {
 pub struct BottomPanel {
     tabs: Vec<Tab>,
     active: usize,
+    /// Hiding it keeps what's in it.
+    pub is_open: bool,
 }
 
 impl EventEmitter<Hide> for BottomPanel {}
@@ -70,9 +74,50 @@ fn label(folder: Option<&Path>) -> SharedString {
         .into()
 }
 
+/// Closes the tab of a shell once that's over. It only works while the window
+/// is there.
+fn close_at_end(
+    shell: &Entity<LocalShell>,
+    window: &Window,
+    cx: &mut Context<BottomPanel>,
+) -> Subscription {
+    // `subscribe_in` would stay with an earlier window in which the panel was
+    // never drawn.
+    let window = window.window_handle();
+    cx.subscribe(shell, move |_, shell, _: &Ended, cx| {
+        let panel = cx.entity();
+        // Afterwards, because the panel is busy with this.
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                panel.update(cx, |this, cx| {
+                    let mut tabs = this.tabs.iter();
+                    if let Some(index) = tabs.position(|tab| tab.shell == shell) {
+                        this.close(index, window, cx);
+                    }
+                });
+            });
+        });
+    })
+}
+
 impl BottomPanel {
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
+    }
+
+    /// Moves to a new window with what it has, after the one before was closed.
+    pub fn attach(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let active = self.tabs.get(self.active).map(|tab| tab.shell.clone());
+        // Nobody was there to close these.
+        self.tabs.retain(|tab| !tab.shell.read(cx).has_ended());
+        for tab in &mut self.tabs {
+            tab._ended = close_at_end(&tab.shell, window, cx);
+        }
+        let mut tabs = self.tabs.iter();
+        let active = tabs.position(|tab| Some(&tab.shell) == active.as_ref());
+        self.active = active.unwrap_or(self.tabs.len().saturating_sub(1));
+        self.is_open &= !self.tabs.is_empty();
+        cx.notify();
     }
 
     /// Starts a shell in this folder, or in the user's own if it's missing.
@@ -95,12 +140,7 @@ impl BottomPanel {
             }
         };
         let shell = cx.new(|cx| LocalShell::new(session, cx));
-        let ended = cx.subscribe_in(&shell, window, |this, shell, _: &Ended, window, cx| {
-            let mut tabs = this.tabs.iter();
-            if let Some(index) = tabs.position(|tab| tab.shell == *shell) {
-                this.close(index, window, cx);
-            }
-        });
+        let ended = close_at_end(&shell, window, cx);
         let terminal = shell.read(cx).terminal().clone();
         let shown = shell.downgrade();
         // It changes with all that's printed, and the title hardly ever does.
@@ -118,7 +158,8 @@ impl BottomPanel {
             shell,
             folder: label(folder.as_deref()),
             title: None,
-            _subscriptions: [ended, renamed],
+            _ended: ended,
+            _renamed: renamed,
         });
         self.active = self.tabs.len() - 1;
         self.focus(window, cx);
@@ -142,13 +183,18 @@ impl BottomPanel {
         }
     }
 
+    fn hide(&mut self, cx: &mut Context<Self>) {
+        self.is_open = false;
+        cx.emit(Hide);
+    }
+
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.remove(index);
         if self.active > index || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
         if self.tabs.is_empty() {
-            cx.emit(Hide);
+            self.hide(cx);
         } else {
             self.focus(window, cx);
         }
@@ -200,7 +246,7 @@ impl BottomPanel {
             )
             .child(
                 button("hide-panel", IconName::X, "Hide the panel")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Hide))),
+                    .on_click(cx.listener(|this, _, _, cx| this.hide(cx))),
             );
         TabBar::new("panel-tabs")
             .small()
@@ -240,5 +286,78 @@ mod tests {
         assert_eq!(label(Some(Path::new("/srv/shop"))), "shop");
         assert_eq!(label(Some(Path::new("/"))), "/");
         assert_eq!(label(None), "Terminal");
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    async fn terminals_go_on_without_a_window(cx: &mut gpui_kit::TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let panel = cx.new(|_| BottomPanel::default());
+        let window = cx.add_window(|_, _| gpui_kit::Empty);
+        window
+            .update(cx, |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    for _ in 0..3 {
+                        panel.open_terminal(None, window, cx);
+                    }
+                    panel.active = 1;
+                    panel.is_open = true;
+                });
+                window.remove_window();
+            })
+            .expect("a window");
+        let shells = panel.read_with(cx, |panel, _| {
+            let shells = panel.tabs.iter().map(|tab| tab.shell.clone());
+            shells.collect::<Vec<_>>()
+        });
+        let end = |index: usize, cx: &mut gpui_kit::TestAppContext| {
+            let shell: &Entity<LocalShell> = &shells[index];
+            let terminal = shell.read_with(cx, |shell, _| shell.terminal().clone());
+            terminal.update(cx, |_, cx| {
+                cx.emit(tomis_terminal::TerminalEvent::Input(b"exit\n".to_vec()));
+            });
+            for _ in 0..1000 {
+                cx.run_until_parked();
+                if shell.read_with(cx, |shell, _| shell.has_ended()) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the shell didn't end");
+        };
+        end(0, cx);
+
+        let window = cx.add_window(|_, _| gpui_kit::Empty);
+        let attach = |window: gpui_kit::WindowHandle<gpui_kit::Empty>,
+                      cx: &mut gpui_kit::TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    panel.update(cx, |panel, cx| panel.attach(window, cx));
+                })
+                .expect("a window");
+        };
+        attach(window, cx);
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.tabs.len(), 2);
+            assert_eq!(panel.active, 0, "the same one as before");
+            assert!(panel.is_open);
+        });
+
+        // The new window hears of it.
+        end(1, cx);
+        cx.run_until_parked();
+        assert_eq!(panel.read_with(cx, |panel, _| panel.tabs.len()), 1);
+
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("a window");
+        end(2, cx);
+        let window = cx.add_window(|_, _| gpui_kit::Empty);
+        attach(window, cx);
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.is_empty());
+            assert!(!panel.is_open);
+        });
     }
 }

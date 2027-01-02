@@ -80,6 +80,8 @@ There's no file until something has changed. These are the usual settings:
   "$schema": "https://raw.githubusercontent.com/alumni/tomis/refs/heads/main/schemas/settings.schema.json",
   // Whether to do it once a day.
   "check_for_updates": true,
+  // Whether to keep running in the tray when the window is closed.
+  "close_to_tray": true,
   // Names of fonts, or null for the usual ones.
   "fonts": {
     "application": null,

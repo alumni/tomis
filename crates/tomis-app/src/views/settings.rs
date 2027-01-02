@@ -65,12 +65,14 @@ pub fn open(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
+    General,
     Appearance,
     About,
 }
 
 impl Section {
-    const ALL: [(Self, &'static str, IconName); 2] = [
+    const ALL: [(Self, &'static str, IconName); 3] = [
+        (Self::General, "General", IconName::Settings),
         (Self::Appearance, "Appearance", IconName::Palette),
         (Self::About, "About", IconName::Info),
     ];
@@ -105,7 +107,7 @@ impl SettingsView {
         });
         let updates = workspace.read(cx).updates().clone();
         Self {
-            section: Section::Appearance,
+            section: Section::General,
             workspace: workspace.downgrade(),
             _updates_changed: cx.observe(&updates, |_, _, cx| cx.notify()),
             updates,
@@ -123,6 +125,27 @@ impl SettingsView {
             ),
             _finding_fonts: finding_fonts,
         }
+    }
+
+    fn general(&self, cx: &Context<Self>) -> Div {
+        let workspace = self.workspace.upgrade();
+        let closes_to_tray =
+            workspace.is_some_and(|workspace| workspace.read(cx).settings().close_to_tray);
+        page().child(
+            Checkbox::new("close-to-tray")
+                .label("Keep running in the tray when the window is closed")
+                .checked(closes_to_tray)
+                .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                    let _ = this.workspace.update(cx, |workspace, cx| {
+                        workspace.change_settings(
+                            |settings| settings.close_to_tray = *checked,
+                            window,
+                            cx,
+                        );
+                    });
+                    cx.notify();
+                })),
+        )
     }
 
     fn appearance(&self, cx: &Context<Self>) -> Div {
@@ -452,6 +475,7 @@ impl Render for SettingsView {
             .render("settings-sections", window, cx)
             .into_any_element();
         let content = match self.section {
+            Section::General => self.general(cx),
             Section::Appearance => self.appearance(cx),
             Section::About => self.about(cx),
         };

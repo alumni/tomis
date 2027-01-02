@@ -109,6 +109,7 @@ impl Session {
 
 pub struct LocalShell {
     terminal: Entity<TerminalView>,
+    has_ended: bool,
     _child: Child,
     _output: Task<()>,
     _exit: Task<()>,
@@ -149,15 +150,25 @@ impl LocalShell {
         // terminal is closed.
         let exit = cx.spawn(async move |this, cx| {
             let _ = exit.await;
-            this.update(cx, |_, cx| cx.emit(Ended)).ok();
+            this.update(cx, |this, cx| {
+                this.has_ended = true;
+                cx.emit(Ended);
+            })
+            .ok();
         });
         Self {
             terminal,
+            has_ended: false,
             _child: child,
             _output: output,
             _exit: exit,
             _requests: subscription,
         }
+    }
+
+    /// For who wasn't there to hear of it.
+    pub fn has_ended(&self) -> bool {
+        self.has_ended
     }
 
     pub fn terminal(&self) -> &Entity<TerminalView> {
