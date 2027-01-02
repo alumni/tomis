@@ -91,7 +91,10 @@ impl Updates {
     }
 
     fn check_if_due(&mut self, cx: &mut Context<Self>) {
-        if is_due(self.checked_at(), Timestamp::now()) {
+        // A check that failed is tried again, as there may have been no network
+        // yet right after the user has logged in. Only in this run, so that
+        // starting the app over and over doesn't ask each time.
+        if self.problem.is_some() || is_due(self.checked_at(), Timestamp::now()) {
             self.start(false, cx);
         }
     }
@@ -357,6 +360,18 @@ mod tests {
             assert!(!is_due(saved.checked_at, Timestamp::now()));
             assert_eq!(saved.latest_version.is_some(), is_kept);
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_check_is_tried_again_in_the_same_run(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let (address, requests) = serve("403 Forbidden", "");
+        let updates = start(folder.path(), address, cx);
+        finish(&updates, cx);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        cx.executor().advance_clock(LOOK_AGAIN);
+        finish(&updates, cx);
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
     }
 
     #[gpui_kit::test]
