@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::input::EditorState;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -16,6 +16,7 @@ use gpui_kit::{
 use tomis_engine::compose::{Configuration, Project, Service};
 use tomis_engine::model::Container;
 
+use super::code_viewer::code_viewer;
 use super::logs::{LogView, Source};
 use super::output::OutputView;
 use super::project_actions::{member_actions, more_actions, project_actions, service_actions};
@@ -292,11 +293,7 @@ impl ProjectPanel {
                     .accessibility_label("Copy the configuration")
                     .value(read.text.clone()),
             );
-        let editor = Editor::new(&self.text)
-            .readonly(true)
-            .appearance(false)
-            .aria_label("The project's configuration")
-            .h(gpui_kit::relative(1.));
+        let editor = code_viewer(&self.text, "The project's configuration");
         v_flex()
             .size_full()
             .child(bar)

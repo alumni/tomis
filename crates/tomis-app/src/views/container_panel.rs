@@ -3,7 +3,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::DescriptionList;
-use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::input::EditorState;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::{
@@ -17,6 +17,7 @@ use gpui_kit::{
 use tomis_engine::model::{Container, short_id};
 use tomis_engine::{ContainerAction, ContainerDetails, Engine};
 
+use super::code_viewer::code_viewer;
 use super::container_actions;
 use super::containers::{state_mark, state_text};
 use super::contents::{Contents, Owner};
@@ -417,12 +418,11 @@ impl ContainerPanel {
                 .size_full()
                 .children(self.stats.clone())
                 .into_any_element(),
-            Tab::Inspect => Editor::new(&self.json)
-                .readonly(true)
-                .appearance(false)
-                .aria_label("Everything the engine knows about the container")
-                .h(gpui_kit::relative(1.))
-                .into_any_element(),
+            Tab::Inspect => code_viewer(
+                &self.json,
+                "Everything the engine knows about the container",
+            )
+            .into_any_element(),
         }
     }
 }

@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::description_list::DescriptionList;
-use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::input::EditorState;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -26,6 +26,7 @@ use tomis_engine::model::Container;
 use tomis_engine::resources::{Image, Network, Volume, split_registry};
 use tomis_engine::{Details, Target};
 
+use super::code_viewer::code_viewer;
 use super::contents::{Contents, Owner};
 use super::files::FilesView;
 use super::layers::LayersView;
@@ -858,12 +859,9 @@ impl<R: Resource> Render for ResourcePanel<R> {
                 .size_full()
                 .children(self.files.clone())
                 .into_any_element(),
-            Page::Inspect => Editor::new(&self.json)
-                .readonly(true)
-                .appearance(false)
-                .aria_label("Everything the engine knows about it")
-                .h(gpui_kit::relative(1.))
-                .into_any_element(),
+            Page::Inspect => {
+                code_viewer(&self.json, "Everything the engine knows about it").into_any_element()
+            }
         };
         let pages = self.pages();
         let selected = pages.iter().position(|(page, _)| *page == self.page);

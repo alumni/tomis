@@ -1847,6 +1847,21 @@ fn containers() {
     tour.click_label("Inspect");
     tour.pause();
     tour.save("inspect-dark");
+    tour.update(|window, cx| {
+        let label = "Everything the engine knows about the container";
+        let text = window.find_all_by_label(label)[0].bounds().center();
+        window.pointer_down(text, MouseButton::Right, cx);
+        window.pointer_up(text, MouseButton::Right, cx);
+    });
+    tour.wait_for_label("Select All");
+    tour.save("inspect-menu");
+    tour.update(|window, cx| {
+        for label in ["Go to Definition", "Show Code Actions"] {
+            assert!(window.find_all_by_label(label).is_empty(), "{label}");
+        }
+        window.press("escape", cx);
+    });
+    tour.pause();
     tour.click_label("Logs");
     tour.pause();
     tour.save("logs-dark");

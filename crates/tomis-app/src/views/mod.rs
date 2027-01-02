@@ -1,6 +1,7 @@
 mod actions;
 mod bottom_panel;
 mod choice;
+mod code_viewer;
 mod container_actions;
 mod container_panel;
 mod containers;

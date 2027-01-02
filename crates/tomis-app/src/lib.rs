@@ -12,6 +12,7 @@ mod stores;
 mod views;
 
 use gpui_kit::component::TitleBar;
+use gpui_kit::component::input::Paste;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Global, KeyBinding, Task, TitlebarOptions, WeakEntity, WindowBounds,
@@ -25,6 +26,12 @@ pub use settings::SettingsFile;
 const APP_NAME: &str = "Tomis";
 /// Linux desktops find the window's icon through `tomis.desktop`, by this name.
 const APP_ID: &str = "tomis";
+
+const PASTE: &str = if cfg!(target_os = "macos") {
+    "cmd-v"
+} else {
+    "ctrl-v"
+};
 
 actions!(tomis, [Quit, ToggleTerminal]);
 
@@ -89,6 +96,8 @@ fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-q", Quit, Some("!Terminal"))
         },
         KeyBinding::new("ctrl-`", ToggleTerminal, None),
+        // The library has it too, but menus show the last one, which was Shift+Insert.
+        KeyBinding::new(PASTE, Paste, Some("Input")),
     ]);
 }
 
@@ -133,11 +142,24 @@ fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{Keystroke, TestAppContext};
 
     #[gpui_kit::test]
     fn key_bindings_are_valid(cx: &mut TestAppContext) {
         cx.update(super::bind_keys);
+    }
+
+    #[gpui_kit::test]
+    fn menus_show_the_usual_key_for_paste(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            super::init(cx);
+            let keys = cx.key_bindings();
+            let keys = keys.borrow();
+            let shown = keys.bindings_for_action(&super::Paste).next_back();
+            let pressed = Keystroke::parse(super::PASTE).expect("a valid key");
+            let matched = shown.and_then(|binding| binding.match_keystrokes(&[pressed]));
+            assert_eq!(matched, Some(false));
+        });
     }
 
     #[cfg(target_os = "linux")]

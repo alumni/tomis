@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The right-click menu of an Inspect or Configuration tab no longer lists “Go to Definition” and “Show Code Actions”, which did nothing.
+- The right-click menu of a text field shows Ctrl+V for Paste instead of Shift+Insert. Both still work.
+
 ## 0.6.0 - 2027-01-02
 
 - The lists of containers, projects, images and so on are in the sidebar, next to its icons. What's selected has the rest of the window for its details, with only the terminals below.
