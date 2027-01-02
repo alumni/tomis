@@ -532,6 +532,9 @@ fn pull(image: &str) {
         tour.pause();
     }
     tour.save("pulling");
+    // It goes on without the window.
+    tour.reopen();
+    tour.click_label("Images");
     tour.click_label("Stop");
     tour.wait_for("the download to stop", |window, _| {
         window.find_all_by_label("Stop").is_empty()
@@ -693,6 +696,53 @@ fn create() {
     assert!(containers.iter().any(|container| container.name == name
         && container.state.is_running()
         && container.volumes == [volume.as_str()]));
+
+    // Closing the window right away doesn't stop it.
+    let unseen = sandbox.name("unseen");
+    tour.click_label("Images");
+    tour.click("run-image");
+    tour.pause();
+    tour.click("new-name");
+    tour.retype(&unseen);
+    tour.fill("Command", "sleep 600");
+    tour.update(|window, cx| window.click("create", cx));
+    tour.reopen();
+    tour.wait_for_label(&unseen);
+    // The message about it would cover the buttons.
+    tour.pause();
+    tour.reopen();
+
+    // Nor does it stop a download, which can still be stopped by hand. This
+    // one never gets anywhere.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("take a port");
+    let address = silent.local_addr().expect("an address");
+    let silent_image = format!("{address}/silent:1");
+    let start_download = |tour: &mut Tour| {
+        tour.click_image(&image);
+        tour.click("run-image");
+        tour.pause();
+        tour.click("new-image");
+        tour.retype(&silent_image);
+        tour.click("create");
+        // It's in the list behind the form.
+        tour.wait_for_label("Stop");
+    };
+    let wait_for_end = |tour: &mut Tour| {
+        tour.wait_for("the download to stop", |window, _| {
+            window.find_all_by_label("Stop").is_empty()
+        });
+    };
+    tour.click_label("Images");
+    start_download(&mut tour);
+    tour.close_dialog("cancel-create");
+    wait_for_end(&mut tour);
+    start_download(&mut tour);
+    tour.reopen();
+    tour.click_label("Images");
+    tour.wait_for_label("Stop");
+    tour.save("create-download");
+    tour.click_label("Stop");
+    wait_for_end(&mut tour);
 }
 
 /// Starts a project that has no containers yet and takes it down again.

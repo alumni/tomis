@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tomis has an icon in the tray, and keeps running when its window is closed, along with downloads, Compose jobs and terminals. The icon's menu shows the window again or quits. A new setting turns this off, and without a tray, closing the window still quits.
+- The image that a new container needs is listed with the other downloads while it's downloaded, and can be stopped there.
 - Tomis can start in the tray at login. It's off unless it's turned on in the settings.
 - Starting Tomis while it's running brings its window to the front instead of opening another. On Wayland, the desktop may only point the window out.
 - The right-click menu of an Inspect or Configuration tab no longer lists “Go to Definition” and “Show Code Actions”, which did nothing.
