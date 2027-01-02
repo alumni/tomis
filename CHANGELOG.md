@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 - 2027-01-02
 
 - The icon in the title bar is in one colour, that of the name next to it.
 - Tomis has an icon in the tray, and keeps running when its window is closed, along with downloads, Compose jobs and the terminals at the bottom. What goes wrong meanwhile is shown in the next window. The icon's menu shows the window again or quits. A new setting turns this off, and without a tray, closing the window still quits.
@@ -9,6 +9,7 @@
 - Starting Tomis while it's running brings its window to the front instead of opening another. On Wayland, the desktop may only point the window out.
 - The right-click menu of an Inspect or Configuration tab no longer lists “Go to Definition” and “Show Code Actions”, which did nothing.
 - The right-click menu of a text field shows Ctrl+V for Paste instead of Shift+Insert. Both still work.
+- If the daily check for updates fails, as it can right after a login, Tomis tries again within the hour instead of the next day.
 
 ## 0.6.0 - 2027-01-02
 
