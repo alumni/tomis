@@ -52,6 +52,12 @@ struct Lasting {
 
 impl Global for Lasting {}
 
+/// What went wrong while there was no window, for the next one to tell.
+#[derive(Default)]
+struct Missed(Vec<stores::Notice>);
+
+impl Global for Missed {}
+
 /// The windows' contents, for what's asked of the app as a whole.
 #[derive(Default)]
 struct Workspaces(Vec<(AnyWindowHandle, WeakEntity<views::Workspace>)>);
@@ -62,11 +68,19 @@ impl Global for Workspaces {}
 /// its window instead.
 pub fn run() {
     let settings = SettingsFile::usual();
+    let is_hidden = std::env::args_os().any(|argument| argument == login::HIDDEN);
     let folder = dirs::runtime_dir().or_else(|| settings.folder().map(Into::into));
-    let requests = match folder.map(|folder| instance::claim(&folder)) {
+    let requests = match folder.map(|folder| instance::claim(&folder, !is_hidden)) {
         Some(Ok(None)) => {
             // It keeps its own environment, such as `DOCKER_HOST`.
-            eprintln!("Tomis is already running, so this showed its window.");
+            eprintln!(
+                "Tomis is already running{}.",
+                if is_hidden {
+                    ""
+                } else {
+                    ", so this showed its window"
+                }
+            );
             return;
         }
         Some(Ok(Some(instance))) => Some(instance.requests()),
@@ -76,7 +90,7 @@ pub fn run() {
     let application = gpui_kit::application().with_assets(Assets);
     // macOS does this for a click in the Dock while there's no window.
     application.on_reopen(background::ask_to_show);
-    application.run(|cx| {
+    application.run(move |cx| {
         init(cx);
         // Otherwise it quits with the last window wherever that's usual.
         cx.set_quit_mode(QuitMode::Explicit);
@@ -88,7 +102,6 @@ pub fn run() {
         })
         .detach();
         let goes_to_tray = settings.load().unwrap_or_default().close_to_tray;
-        let is_hidden = std::env::args_os().any(|argument| argument == login::HIDDEN);
         start(Environment::current(), settings, cx);
         login::renew();
         let opening = if is_hidden && goes_to_tray {
@@ -177,9 +190,26 @@ pub fn open_window(
 /// Starts what goes on with and without a window.
 fn start(environment: Environment, settings: SettingsFile, cx: &mut App) {
     let store = cx.new(|cx| stores::EngineStore::new(environment, settings.state_file(), cx));
+    cx.subscribe(&store, |_, notice, cx| {
+        let is_problem = matches!(
+            notice,
+            stores::Notice::Failed { .. } | stores::Notice::Warning { .. }
+        );
+        if is_problem && cx.windows().is_empty() {
+            cx.default_global::<Missed>().0.push(notice.clone());
+        }
+    })
+    .detach();
+    // The window tells about a problem with the settings.
+    let is_automatic = settings.load().unwrap_or_default().check_for_updates;
+    let updates = cx.new(|cx| {
+        let mut updates = stores::Updates::new(settings.state_file());
+        updates.set_automatic(is_automatic, cx);
+        updates
+    });
     let lasting = Lasting {
         store,
-        updates: cx.new(|_| stores::Updates::new(settings.state_file())),
+        updates,
         panel: cx.new(|_| views::BottomPanel::default()),
         settings,
     };
@@ -211,6 +241,11 @@ pub fn reopen_window(cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
         let workspace =
             cx.new(|cx| views::Workspace::new(store, updates, panel, settings, window, cx));
+        // Only now, so that they're still there if no window can be opened.
+        let missed = std::mem::take(&mut cx.default_global::<Missed>().0);
+        workspace.update(cx, |workspace, cx| {
+            workspace.tell_missed(missed, window, cx)
+        });
         let known = (window.window_handle(), workspace.downgrade());
         let workspaces = &mut cx.default_global::<Workspaces>().0;
         workspaces.retain(|(_, workspace)| workspace.is_upgradable());
@@ -231,7 +266,33 @@ fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Keystroke, TestAppContext};
+    use std::time::Duration;
+
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::{Entity, Keystroke, TestAppContext};
+    use tomis_engine::Environment;
+
+    use crate::stores::{EngineStore, Notice};
+
+    /// Without a window, and with these settings.
+    fn start(
+        folder: &std::path::Path,
+        settings: &str,
+        cx: &mut TestAppContext,
+    ) -> Entity<EngineStore> {
+        cx.executor().allow_parking();
+        let file = folder.join("settings.json");
+        std::fs::write(&file, settings).expect("write the settings");
+        // So that none of this asks GitHub.
+        let now = jiff::Timestamp::now();
+        let state = format!(r#"{{"update_check": {{"checked_at": "{now}"}}}}"#);
+        std::fs::write(folder.join("state.json"), state).expect("write the state");
+        cx.update(|cx| {
+            super::init(cx);
+            super::start(Environment::default(), super::SettingsFile::at(file), cx);
+            cx.global::<super::Lasting>().store.clone()
+        })
+    }
 
     #[gpui_kit::test]
     fn key_bindings_are_valid(cx: &mut TestAppContext) {
@@ -249,6 +310,42 @@ mod tests {
             let matched = shown.and_then(|binding| binding.match_keystrokes(&[pressed]));
             assert_eq!(matched, Some(false));
         });
+    }
+
+    #[gpui_kit::test]
+    async fn a_window_tells_what_went_wrong_without_one(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("create a folder");
+        let store = start(folder.path(), "{}", cx);
+        store.update(cx, |_, cx| {
+            cx.emit(Notice::Done("Pulled it".into()));
+            cx.emit(Notice::Failed {
+                title: "Couldn't pull it".into(),
+                message: "no space left".into(),
+            });
+        });
+        for expected in [1, 0] {
+            let opening = cx.update(super::reopen_window);
+            let window = opening.await.expect("open a window");
+            // Longer than messages usually stay.
+            cx.executor().advance_clock(Duration::from_secs(10));
+            cx.run_until_parked();
+            let shown = window.update(cx, |_, window, cx| window.notifications(cx).len());
+            assert_eq!(shown.expect("the window is open"), expected);
+            let closed = window.update(cx, |_, window, _| window.remove_window());
+            closed.expect("close the window");
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn updates_are_looked_for_without_a_window(cx: &mut TestAppContext) {
+        for (settings, expected) in [("{}", true), (r#"{"check_for_updates": false}"#, false)] {
+            let folder = tempfile::tempdir().expect("create a folder");
+            start(folder.path(), settings, cx);
+            let updates = cx.update(|cx| cx.global::<super::Lasting>().updates.clone());
+            let is_automatic = updates.read_with(cx, |updates, _| updates.is_automatic());
+            assert_eq!(is_automatic, expected);
+        }
     }
 
     #[cfg(target_os = "linux")]

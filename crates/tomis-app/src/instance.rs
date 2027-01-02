@@ -46,12 +46,17 @@ impl Request {
     }
 }
 
-/// `None` if the app already runs with this folder, and has shown its window.
-pub fn claim(folder: &Path) -> io::Result<Option<Instance>> {
-    claim_within(PATIENCE, folder)
+/// `None` if the app already runs with this folder. If the window is wanted,
+/// that one has shown it.
+pub fn claim(folder: &Path, wants_window: bool) -> io::Result<Option<Instance>> {
+    claim_within(PATIENCE, folder, wants_window)
 }
 
-fn claim_within(patience: Duration, folder: &Path) -> io::Result<Option<Instance>> {
+fn claim_within(
+    patience: Duration,
+    folder: &Path,
+    wants_window: bool,
+) -> io::Result<Option<Instance>> {
     fs::create_dir_all(folder)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -68,6 +73,9 @@ fn claim_within(patience: Duration, folder: &Path) -> io::Result<Option<Instance
                 runtime,
                 lock,
             }));
+        }
+        if !wants_window {
+            return Ok(None);
         }
         let left = patience.saturating_sub(started.elapsed());
         match runtime.block_on(async { timeout(left, tell(folder)).await }) {
@@ -230,7 +238,9 @@ mod tests {
     #[test]
     fn whoever_comes_later_tells_the_first() {
         let folder = tempfile::tempdir().expect("a folder");
-        let first = claim(folder.path()).expect("a claim").expect("the first");
+        let first = claim(folder.path(), true)
+            .expect("a claim")
+            .expect("the first");
         let mut requests = first.requests();
         let window = thread::spawn(move || {
             for _ in 0..3 {
@@ -238,7 +248,7 @@ mod tests {
             }
         });
         for _ in 0..3 {
-            assert!(claim(folder.path()).expect("an answer").is_none());
+            assert!(claim(folder.path(), true).expect("an answer").is_none());
         }
         window.join().expect("three requests");
     }
@@ -246,21 +256,34 @@ mod tests {
     #[test]
     fn whoever_comes_while_the_first_quits_runs_instead() {
         let folder = tempfile::tempdir().expect("a folder");
-        let first = claim(folder.path()).expect("a claim").expect("the first");
+        let first = claim(folder.path(), true)
+            .expect("a claim")
+            .expect("the first");
         let quitting = thread::spawn(move || {
             thread::sleep(Duration::from_millis(200));
             drop(first);
         });
-        assert!(claim(folder.path()).expect("a claim").is_some());
+        assert!(claim(folder.path(), true).expect("a claim").is_some());
         quitting.join().expect("the first is gone");
+    }
+
+    #[test]
+    fn whoever_wants_no_window_leaves_the_first_alone() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let first = claim(folder.path(), false).expect("a claim");
+        let mut requests = first.expect("the first").requests();
+        assert!(claim(folder.path(), false).expect("no wait").is_none());
+        assert!(requests.try_recv().is_err());
     }
 
     #[test]
     fn nobody_waits_forever_for_one_that_is_stuck() {
         let folder = tempfile::tempdir().expect("a folder");
-        let first = claim(folder.path()).expect("a claim").expect("the first");
+        let first = claim(folder.path(), true)
+            .expect("a claim")
+            .expect("the first");
         let _unanswered = first.requests();
-        let second = claim_within(Duration::from_millis(200), folder.path());
+        let second = claim_within(Duration::from_millis(200), folder.path(), true);
         let error = second.err().expect("no answer");
         assert_eq!(error.kind(), ErrorKind::TimedOut);
     }
@@ -268,8 +291,8 @@ mod tests {
     #[test]
     fn folders_are_apart_and_made_if_missing() {
         let folder = tempfile::tempdir().expect("a folder");
-        let one = claim(&folder.path().join("one")).expect("a claim");
-        let other = claim(&folder.path().join("other")).expect("a claim");
+        let one = claim(&folder.path().join("one"), true).expect("a claim");
+        let other = claim(&folder.path().join("other"), true).expect("a claim");
         assert!(one.is_some() && other.is_some());
     }
 }

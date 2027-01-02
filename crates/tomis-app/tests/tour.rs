@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use gpui_kit::component::{ActiveTheme as _, ThemeMode};
+use gpui_kit::component::{ActiveTheme as _, ThemeMode, WindowExt as _};
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, HeadlessAppContext, MouseButton, Window, px, size};
 use tomis::SettingsFile;
@@ -87,8 +87,16 @@ impl Tour {
 
     /// Closes the window and opens another one.
     fn reopen(&mut self) {
+        self.close();
+        self.open_again();
+    }
+
+    fn close(&mut self) {
         self.update(|window, _| window.remove_window());
         self.step();
+    }
+
+    fn open_again(&mut self) {
         let opening = self.cx.update(tomis::reopen_window);
         self.window = self
             .cx
@@ -710,6 +718,31 @@ fn create() {
     tour.wait_for_label(&unseen);
     // The message about it would cover the buttons.
     tour.pause();
+    tour.reopen();
+
+    // If it goes wrong, the next window says so.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("take a port");
+    let address = taken.local_addr().expect("an address").to_string();
+    tour.click_label("Images");
+    tour.click_image(&image);
+    tour.click("run-image");
+    tour.pause();
+    tour.click("new-name");
+    tour.retype(&sandbox.name("refused"));
+    tour.click("add-port");
+    tour.fill("Port on this computer", &address);
+    tour.fill("Port in the container", "80");
+    tour.update(|window, cx| window.click("create", cx));
+    tour.close();
+    // Longer than a message usually stays.
+    for _ in 0..6 {
+        tour.pause();
+    }
+    tour.open_again();
+    tour.pause();
+    let told = tour.update(|window, cx| window.notifications(cx).len());
+    assert_eq!(told, 1);
+    tour.save("create-failed-unseen");
     tour.reopen();
 
     // Nor does it stop a download, which can still be stopped by hand. This

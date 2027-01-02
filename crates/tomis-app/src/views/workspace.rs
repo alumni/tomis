@@ -196,6 +196,20 @@ impl Section {
     }
 }
 
+/// The message about it, if it's for reading.
+fn notification(notice: &Notice) -> Option<Notification> {
+    Some(match notice {
+        Notice::Done(message) => Notification::success(message.clone()),
+        Notice::Warning { title, message } => {
+            Notification::warning(message.clone()).title(title.clone())
+        }
+        Notice::Failed { title, message } => {
+            Notification::error(message.clone()).title(title.clone())
+        }
+        Notice::Show(_) | Notice::Terminal(_) => return None,
+    })
+}
+
 pub struct Workspace {
     store: Entity<EngineStore>,
     updates: Entity<Updates>,
@@ -273,7 +287,7 @@ impl Workspace {
             }),
             cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.subscribe_in(&store, window, |this, _, notice, window, cx| {
-                let notification = match notice {
+                match notice {
                     Notice::Show(place) => {
                         // The list selects it as soon as it's there.
                         this.section = match place {
@@ -283,21 +297,15 @@ impl Workspace {
                             Place::Thing(Target::Network(_)) => Section::Networks,
                         };
                         cx.notify();
-                        return;
                     }
                     Notice::Terminal(folder) => {
                         this.open_terminal(Some(folder.clone()), window, cx);
-                        return;
                     }
-                    Notice::Warning { title, message } => {
-                        Notification::warning(message.clone()).title(title.clone())
-                    }
-                    Notice::Done(message) => Notification::success(message.clone()),
-                    Notice::Failed { title, message } => {
-                        Notification::error(message.clone()).title(title.clone())
-                    }
-                };
-                window.push_notification(notification, cx);
+                    _ => {}
+                }
+                if let Some(notification) = notification(notice) {
+                    window.push_notification(notification, cx);
+                }
             }),
         ];
         Self {
@@ -322,6 +330,17 @@ impl Workspace {
             updates,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Shows what nobody could see before. It stays until the user closes it,
+    /// because the window may still be behind others.
+    pub fn tell_missed(&self, missed: Vec<Notice>, window: &mut Window, cx: &mut Context<Self>) {
+        // The window can't show anything yet.
+        cx.defer_in(window, move |_, window, cx| {
+            for notification in missed.iter().filter_map(notification) {
+                window.push_notification(notification.autohide(false), cx);
+            }
+        });
     }
 
     pub fn settings(&self) -> &Settings {
