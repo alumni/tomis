@@ -301,8 +301,21 @@ mod system {
 
         /// Whether the user can see it, as far as the system says.
         pub fn is_shown(&self) -> bool {
-            self.0.is_some()
+            self.0.as_deref().is_some_and(is_added)
         }
+    }
+
+    /// The library doesn't say when the taskbar didn't take the icon, as while
+    /// it's busy after the user has logged in, and it only tries again for a new
+    /// taskbar. Changing an icon fails if it isn't there, though.
+    #[cfg(windows)]
+    fn is_added(icon: &TrayIcon) -> bool {
+        icon.set_tooltip(Some(crate::APP_NAME)).is_ok()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_added(_: &TrayIcon) -> bool {
+        true
     }
 
     fn build(events: Events, cx: &App) -> Result<Rc<TrayIcon>, Box<dyn std::error::Error>> {
