@@ -17,21 +17,25 @@ pub type Events = mpsc::UnboundedSender<Event>;
 const SHOW: &str = "Show Tomis";
 const QUIT: &str = "Quit";
 
-/// The app's icon in one colour, which the system replaces with its own.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// The app's icon in one colour, which the system replaces with its own, except
+/// on Windows.
 const SYMBOL: &str = include_str!("../../../packaging/icons/tomis-symbolic.svg");
 
-/// Draws the icon in black, as RGBA, with its width and height.
-#[cfg(any(target_os = "macos", test))]
-fn symbol(cx: &gpui_kit::App) -> Result<(Vec<u8>, u32, u32), Box<dyn std::error::Error>> {
-    // Twice its size, for the screens of Macs.
+/// Draws the icon in a shade from black to white, as RGBA, with its width and
+/// height.
+#[cfg(any(windows, target_os = "macos", test))]
+fn symbol(
+    shade: u8,
+    cx: &gpui_kit::App,
+) -> Result<(Vec<u8>, u32, u32), Box<dyn std::error::Error>> {
+    // Twice its size, for screens with a high resolution.
     let image = cx
         .svg_renderer()
         .render_single_frame(SYMBOL.as_bytes(), 2.)?;
     let size = image.size(0);
     let mut pixels = image.as_bytes(0).ok_or("There's no image.")?.to_vec();
     for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel[..3].fill(0);
+        pixel[..3].fill(shade);
     }
     Ok((pixels, size.width.0.try_into()?, size.height.0.try_into()?))
 }
@@ -218,17 +222,6 @@ mod system {
     mod tests {
         use super::*;
 
-        #[gpui_kit::test]
-        fn the_symbol_can_be_drawn(cx: &mut gpui_kit::TestAppContext) {
-            let (pixels, width, height) =
-                cx.update(|cx| super::super::symbol(cx).expect("draw it"));
-            assert_eq!(pixels.len() as u32, width * height * 4);
-            assert!(width == height && width >= 32, "{width}");
-            let solid = pixels.as_chunks::<4>().0.iter();
-            let solid = solid.filter(|pixel| **pixel == [0, 0, 0, 255]).count();
-            assert!(solid > 100 && solid < pixels.len() / 8, "{solid}");
-        }
-
         #[test]
         fn the_icons_can_be_read() {
             let icons: Vec<_> = ICONS.iter().filter_map(|png| icon(png)).collect();
@@ -281,6 +274,7 @@ mod system {
 
 #[cfg(any(windows, target_os = "macos"))]
 mod system {
+    use std::rc::Rc;
     use std::sync::Arc;
 
     use gpui_kit::App;
@@ -292,7 +286,7 @@ mod system {
     use super::{Event, Events, QUIT, SHOW};
 
     /// The icon is there until this is dropped.
-    pub struct Tray(Option<TrayIcon>);
+    pub struct Tray(Option<Rc<TrayIcon>>);
 
     impl Tray {
         /// Only for the main thread, which the system asks for. All icons of a
@@ -311,7 +305,7 @@ mod system {
         }
     }
 
-    fn build(events: Events, cx: &App) -> Result<TrayIcon, Box<dyn std::error::Error>> {
+    fn build(events: Events, cx: &App) -> Result<Rc<TrayIcon>, Box<dyn std::error::Error>> {
         let show = MenuItem::new(SHOW, true, None);
         let quit = MenuItem::new(QUIT, true, None);
         let menu = Menu::new();
@@ -349,17 +343,90 @@ mod system {
             .with_tooltip(crate::APP_NAME);
         // The menu bar gives it its colour.
         #[cfg(target_os = "macos")]
-        let builder = {
-            let (pixels, width, height) = super::symbol(cx)?;
-            builder.with_icon_templated(Icon::from_rgba(pixels, width, height)?)
-        };
-        // The one that `tomis.rc` adds to the executable. The taskbar leaves icons
-        // as they are, whether it's light or dark.
+        let icon = Rc::new(builder.with_icon_templated(draw(0, cx)?).build()?);
         #[cfg(windows)]
-        let builder = {
-            let _ = cx;
-            builder.with_icon(Icon::from_resource(1, None)?)
+        let icon = {
+            let shade = theme::shade();
+            let icon = Rc::new(builder.with_icon(draw(shade, cx)?).build()?);
+            theme::follow(&icon, shade, cx);
+            icon
         };
-        Ok(builder.build()?)
+        Ok(icon)
+    }
+
+    fn draw(shade: u8, cx: &App) -> Result<Icon, Box<dyn std::error::Error>> {
+        let (pixels, width, height) = super::symbol(shade, cx)?;
+        Ok(Icon::from_rgba(pixels, width, height)?)
+    }
+
+    /// The taskbar leaves icons as they are, whether it's light or dark.
+    #[cfg(windows)]
+    mod theme {
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        use gpui_kit::App;
+        use tray_icon::TrayIcon;
+
+        /// How often to look whether the taskbar has changed. GPUI only tells
+        /// windows, and there may be none.
+        const LOOK_AGAIN: Duration = Duration::from_secs(2);
+
+        /// White on a dark taskbar, and black on a light one.
+        pub fn shade() -> u8 {
+            const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+            // Apps have a setting of their own, which can differ.
+            let is_light = windows_registry::CURRENT_USER
+                .open(KEY)
+                .and_then(|key| key.get_u32("SystemUsesLightTheme"));
+            // Without the setting, the taskbar is dark.
+            if is_light.is_ok_and(|is_light| is_light != 0) {
+                0
+            } else {
+                255
+            }
+        }
+
+        /// Redraws the icon when the taskbar changes, for as long as it's there.
+        pub fn follow(icon: &Rc<TrayIcon>, mut shown: u8, cx: &App) {
+            // The icon has to go when the tray is dropped, not when this ends.
+            let icon = Rc::downgrade(icon);
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor().timer(LOOK_AGAIN).await;
+                    let Some(icon) = icon.upgrade() else {
+                        return;
+                    };
+                    let shade = shade();
+                    if shade == shown {
+                        continue;
+                    }
+                    shown = shade;
+                    let drawn = cx.update(|cx| super::draw(shade, cx));
+                    if let Err(error) = drawn.and_then(|drawn| Ok(icon.set_icon(Some(drawn))?)) {
+                        eprintln!("Tomis can't change its icon in the tray: {error}");
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[gpui_kit::test]
+    fn the_symbol_can_be_drawn(cx: &mut gpui_kit::TestAppContext) {
+        for shade in [0, 255] {
+            let (pixels, width, height) =
+                cx.update(|cx| super::symbol(shade, cx).expect("draw it"));
+            assert_eq!(pixels.len() as u32, width * height * 4);
+            assert!(width == height && width >= 32, "{width}");
+            let solid = pixels.as_chunks::<4>().0.iter();
+            let solid = solid
+                .filter(|pixel| **pixel == [shade, shade, shade, 255])
+                .count();
+            assert!(solid > 100 && solid < pixels.len() / 8, "{solid}");
+        }
     }
 }
