@@ -1,6 +1,5 @@
 //! The form for a new container.
 
-use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -18,11 +17,11 @@ use gpui_kit::{
 };
 use tomis_engine::client::Created;
 use tomis_engine::create::{Draft, Field, MountDraft, NewContainer, PortDraft, Restart};
-use tomis_engine::{Engine, EngineKind, PullProgress};
+use tomis_engine::{Engine, EngineKind};
 
 use super::choice::Choice;
 use crate::runtime;
-use crate::stores::EngineStore;
+use crate::stores::{EngineStore, Notice};
 
 /// Opens the form, with the image filled in if there's one to start from.
 pub fn open(store: &Entity<EngineStore>, image: Option<&str>, window: &mut Window, cx: &mut App) {
@@ -39,7 +38,7 @@ pub fn open(store: &Entity<EngineStore>, image: Option<&str>, window: &mut Windo
                 ok.update(cx, |form, cx| form.submit(window, cx));
                 false
             })
-            .on_cancel(move |_, _, cx| cancel.update(cx, |form, _| form.cancel()))
+            .on_cancel(move |_, _, cx| cancel.update(cx, |form, cx| form.cancel(cx)))
             .footer(footer(&form, cx))
             .child(form.clone())
     });
@@ -76,7 +75,8 @@ enum Stage {
     Editing,
     /// Getting the image if it isn't here.
     Preparing {
-        progress: Option<PullProgress>,
+        /// The store's download, once it's under way.
+        pull: Option<usize>,
     },
     Creating,
 }
@@ -101,6 +101,13 @@ struct CreateForm {
     stage: Stage,
     error: Option<SharedString>,
     work: Task<()>,
+}
+
+impl Drop for CreateForm {
+    fn drop(&mut self) {
+        // It goes on when the window is closed. Cancelling has stopped it before.
+        std::mem::replace(&mut self.work, Task::ready(())).detach();
+    }
 }
 
 impl CreateForm {
@@ -132,6 +139,8 @@ impl CreateForm {
             title: restart.label().into(),
             value: restart,
         });
+        // It has the progress of the download.
+        cx.observe(&store, |_, _, cx| cx.notify()).detach();
         let form = Self {
             image: input("docker.io/library/nginx:latest", window, cx),
             name: input("Picked by the engine", window, cx),
@@ -221,43 +230,56 @@ impl CreateForm {
             return;
         };
         let start = self.start;
-        self.stage = Stage::Preparing { progress: None };
+        let store = self.store.clone();
+        self.stage = Stage::Preparing { pull: None };
         self.work = cx.spawn_in(window, async move |this, cx| {
-            let result = Self::create(&this, engine, container, start, cx).await;
-            this.update_in(cx, |this, window, cx| {
+            let result = Self::create(&this, &store, engine, container, start, cx).await;
+            let is_created = matches!(result, Ok(Some(_)));
+            let error = result.as_ref().err().map(|error| error.to_string().into());
+            let updated = this.update_in(cx, |this, window, cx| {
                 this.stage = Stage::Editing;
-                match result {
-                    Ok(created) => {
-                        this.store
-                            .update(cx, |store, cx| store.report_created(created, cx));
-                        window.close_dialog(cx);
-                    }
-                    Err(error) => this.error = Some(error.to_string().into()),
+                if is_created {
+                    window.close_dialog(cx);
                 }
+                this.error = error;
                 cx.notify();
-            })
-            .ok();
+            });
+            store.update(cx, |store, cx| match result {
+                Ok(Some(created)) => store.report_created(created, updated.is_ok(), cx),
+                // The form would have shown it, but the window was closed.
+                Err(error) if updated.is_err() => cx.emit(Notice::Failed {
+                    title: "Couldn't create the container".into(),
+                    message: error.to_string().into(),
+                }),
+                Ok(None) | Err(_) => {}
+            });
         });
     }
 
     /// Stops a download. Returns whether the form can close: a container that's
     /// being created is seen through, so it's either there or not.
-    fn cancel(&mut self) -> bool {
-        if matches!(self.stage, Stage::Creating) {
-            return false;
+    fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.stage {
+            Stage::Creating => return false,
+            Stage::Preparing { pull: Some(id) } => {
+                self.store.update(cx, |store, cx| store.end_pull(id, cx));
+            }
+            Stage::Preparing { pull: None } | Stage::Editing => {}
         }
         self.work = Task::ready(());
         self.stage = Stage::Editing;
         true
     }
 
+    /// Returns `None` if the user stops the download of the image.
     async fn create(
         this: &WeakEntity<Self>,
+        store: &Entity<EngineStore>,
         engine: Engine,
         container: NewContainer,
         start: bool,
         cx: &mut AsyncApp,
-    ) -> tomis_engine::Result<Created> {
+    ) -> tomis_engine::Result<Option<Created>> {
         let (asked, image) = (engine.clone(), container.image().to_owned());
         let looking = cx.update(|cx| {
             runtime::spawn(cx, {
@@ -266,15 +288,18 @@ impl CreateForm {
             })
         });
         if !looking.await? {
-            let mut steps = cx.update(|cx| runtime::stream(cx, 64, engine.pull(&image)));
-            while let Some(step) = steps.next().await {
-                let progress = Some(step?);
-                this.update(cx, |this, cx| {
-                    this.stage = Stage::Preparing { progress };
-                    cx.notify();
-                })
-                .ok();
-            }
+            // The store's, so that it can still be seen and stopped when the
+            // window is closed and opened again.
+            let (pull, pulled) = store.update(cx, |store, cx| store.pull_for(&engine, &image, cx));
+            this.update(cx, |this, cx| {
+                this.stage = Stage::Preparing { pull: Some(pull) };
+                cx.notify();
+            })
+            .ok();
+            let Ok(result) = pulled.await else {
+                return Ok(None);
+            };
+            result?;
         }
         this.update(cx, |this, cx| {
             this.stage = Stage::Creating;
@@ -282,7 +307,7 @@ impl CreateForm {
         })
         .ok();
         let creating = async move { engine.create(&container, start).await };
-        cx.update(|cx| runtime::spawn(cx, creating)).await
+        cx.update(|cx| runtime::spawn(cx, creating)).await.map(Some)
     }
 
     fn add_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -622,20 +647,24 @@ fn footer(form: &Entity<CreateForm>, cx: &App) -> impl IntoElement + use<> {
                     .into_any_element()
             })
         }
-        Stage::Preparing { progress: None } => Some("Looking for the image…".into_any_element()),
-        Stage::Preparing {
-            progress: Some(progress),
-        } => Some(
-            v_flex()
-                .gap_2()
-                .child(format!(
-                    "Downloading the image: {} of {} layers",
-                    progress.layers_done(),
-                    progress.layers.len()
-                ))
-                .child(Progress::new("new-image-pull").value(progress.fraction() * 100.))
-                .into_any_element(),
-        ),
+        Stage::Preparing { pull } => {
+            let mut pulls = this.store.read(cx).pulls().iter();
+            let pull = pulls
+                .find(|known| Some(known.id) == *pull)
+                .filter(|pull| !pull.progress.layers.is_empty());
+            Some(match pull {
+                None => "Looking for the image…".into_any_element(),
+                Some(pull) => v_flex()
+                    .gap_2()
+                    .child(format!(
+                        "Downloading the image: {} of {} layers",
+                        pull.progress.layers_done(),
+                        pull.progress.layers.len()
+                    ))
+                    .child(Progress::new("new-image-pull").value(pull.progress.fraction() * 100.))
+                    .into_any_element(),
+            })
+        }
         Stage::Creating => Some("Creating the container…".into_any_element()),
     };
     let (submit, cancel, busy) = (form.clone(), form.clone(), this.is_busy());
@@ -651,7 +680,7 @@ fn footer(form: &Entity<CreateForm>, cx: &App) -> impl IntoElement + use<> {
                         .label("Cancel")
                         .disabled(matches!(this.stage, Stage::Creating))
                         .on_click(move |_, window, cx| {
-                            if cancel.update(cx, |form, _| form.cancel()) {
+                            if cancel.update(cx, |form, cx| form.cancel(cx)) {
                                 window.close_dialog(cx);
                             }
                         }),

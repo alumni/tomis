@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Closing the window no longer quits Tomis. It keeps running, with an icon in the system tray, and so do downloads and Compose commands. The terminals at the bottom end with the window. Both the icon and this can be turned off in the settings. On a desktop without a tray, closing the window still quits.
+- The menu of the tray icon says which engine is in use and how many containers run, and opens Tomis, opens its settings or quits it.
+- Tomis can start at login, with only its tray icon. It's off unless it's turned on in the settings.
+- Starting Tomis while it's running shows the one that runs instead of starting another. On Linux, starting a different version says to quit the running one first.
+- The icon in the title bar is the one of the tray, in the colour of the text.
 - The right-click menu of an Inspect or Configuration tab no longer lists “Go to Definition” and “Show Code Actions”, which did nothing.
 - The right-click menu of a text field shows Ctrl+V for Paste instead of Shift+Insert. Both still work.
 

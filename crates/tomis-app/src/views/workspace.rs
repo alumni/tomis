@@ -21,7 +21,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Axis, Context, DragMoveEvent, Empty, Entity, FontWeight, MouseButton,
     MouseMoveEvent, Pixels, Point, Rems, Render, SharedString, Subscription, TestSupportExt as _,
-    TextStyle, Window, deferred, div, img, px, relative, rems,
+    TextStyle, Window, deferred, div, px, relative, rems, svg,
 };
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Advice, Engine, EngineKind, Target, machine};
@@ -38,6 +38,7 @@ use crate::assets::APP_ICON;
 use crate::settings::{IconSize, Settings, SettingsFile};
 use crate::state::{PanelState, SidebarState, StateFile};
 use crate::stores::{Connection, EngineStore, Notice, Place, Updates};
+use crate::tray;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -202,6 +203,9 @@ pub struct Workspace {
     section: Section,
     settings: Settings,
     settings_file: SettingsFile,
+    /// Whether `settings` has what the file or the user says about the tray, and
+    /// not what stands in for a file that can't be read.
+    is_tray_chosen: bool,
     /// Saying it once is enough if they can't be saved.
     has_failed_to_save: bool,
     sidebar_state: SidebarState,
@@ -233,19 +237,29 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = settings_file.load().unwrap_or_else(|problem| {
+        let loaded = settings_file.load();
+        // What can't be read leaves what goes on without a window as it is.
+        if let Ok(settings) = &loaded {
+            updates.update(cx, |updates, cx| {
+                updates.set_automatic(settings.check_for_updates, cx);
+            });
+            tray::apply(settings.tray, cx);
+        }
+        let is_tray_chosen = loaded.is_ok();
+        let settings = loaded.unwrap_or_else(|problem| {
             // The window can't show anything yet.
             cx.defer_in(window, move |_, window, cx| {
                 let notification = Notification::warning(problem)
                     .title("Couldn't read the settings, so the usual ones are used");
                 window.push_notification(notification, cx);
             });
-            Settings::default()
+            Settings {
+                // Those stay as they are, and are shown that way.
+                tray: tray::settings(cx).unwrap_or_default(),
+                ..Settings::default()
+            }
         });
         appearance::sync(&settings, window, cx);
-        updates.update(cx, |updates, cx| {
-            updates.set_automatic(settings.check_for_updates, cx);
-        });
         let state_file = settings_file.state_file();
         let state = state_file.load();
         let panel = cx.new(|_| BottomPanel::default());
@@ -273,37 +287,14 @@ impl Workspace {
             }),
             cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.subscribe_in(&store, window, |this, _, notice, window, cx| {
-                let notification = match notice {
-                    Notice::Show(place) => {
-                        // The list selects it as soon as it's there.
-                        this.section = match place {
-                            Place::Container { .. } => Section::Containers,
-                            Place::Thing(Target::Image(_)) => Section::Images,
-                            Place::Thing(Target::Volume(_)) => Section::Volumes,
-                            Place::Thing(Target::Network(_)) => Section::Networks,
-                        };
-                        cx.notify();
-                        return;
-                    }
-                    Notice::Terminal(folder) => {
-                        this.open_terminal(Some(folder.clone()), window, cx);
-                        return;
-                    }
-                    Notice::Warning { title, message } => {
-                        Notification::warning(message.clone()).title(title.clone())
-                    }
-                    Notice::Done(message) => Notification::success(message.clone()),
-                    Notice::Failed { title, message } => {
-                        Notification::error(message.clone()).title(title.clone())
-                    }
-                };
-                window.push_notification(notification, cx);
+                this.hear(notice, window, cx);
             }),
         ];
         Self {
             section: Section::Containers,
             settings,
             settings_file,
+            is_tray_chosen,
             has_failed_to_save: false,
             sidebar_state: state.sidebar,
             panel_state: state.panel,
@@ -325,6 +316,35 @@ impl Workspace {
         }
     }
 
+    /// Does what the store asks for, or tells the user about it.
+    pub fn hear(&mut self, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) {
+        let notification = match notice {
+            Notice::Show(place) => {
+                // The list selects it as soon as it's there.
+                self.section = match place {
+                    Place::Container { .. } => Section::Containers,
+                    Place::Thing(Target::Image(_)) => Section::Images,
+                    Place::Thing(Target::Volume(_)) => Section::Volumes,
+                    Place::Thing(Target::Network(_)) => Section::Networks,
+                };
+                cx.notify();
+                return;
+            }
+            Notice::Terminal(folder) => {
+                self.open_terminal(Some(folder.clone()), window, cx);
+                return;
+            }
+            Notice::Warning { title, message } => {
+                Notification::warning(message.clone()).title(title.clone())
+            }
+            Notice::Done(message) => Notification::success(message.clone()),
+            Notice::Failed { title, message } => {
+                Notification::error(message.clone()).title(title.clone())
+            }
+        };
+        window.push_notification(notification, cx);
+    }
+
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -340,17 +360,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let tray = self.settings.tray;
         change(&mut self.settings);
+        self.is_tray_chosen |= self.settings.tray != tray;
         appearance::sync(&self.settings, window, cx);
         self.updates.update(cx, |updates, cx| {
             updates.set_automatic(self.settings.check_for_updates, cx);
         });
+        tray::apply(self.settings.tray, cx);
         self.save_settings(window, cx);
         cx.notify();
     }
 
     fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Err(problem) = self.settings_file.save(&self.settings) else {
+        let saved = if self.is_tray_chosen {
+            self.settings_file.save(&self.settings)
+        } else {
+            self.settings_file.save_without_tray(&self.settings)
+        };
+        let Err(problem) = saved else {
             return;
         };
         if !std::mem::replace(&mut self.has_failed_to_save, true) {
@@ -467,7 +495,13 @@ impl Workspace {
             .gap_1p5()
             .text_size(name_size)
             .font_medium()
-            .child(img(APP_ICON).flex_none().size_4())
+            .child(
+                svg()
+                    .path(APP_ICON)
+                    .flex_none()
+                    .size_4()
+                    .text_color(cx.theme().foreground),
+            )
             .child(name);
         div()
             .flex_none()
@@ -883,7 +917,7 @@ impl Workspace {
     }
 }
 
-fn name(engine: &Engine) -> String {
+pub fn name(engine: &Engine) -> String {
     let info = engine.info();
     format!("{} {}", info.kind.label(), info.version)
 }

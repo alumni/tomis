@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, App, HeadlessAppContext, MouseButton, Window, px, size};
+use gpui_kit::{AnyWindowHandle, App, HeadlessAppContext, MouseButton, QuitMode, Window, px, size};
 use tomis::SettingsFile;
 use tomis_engine::compose::{ComposeAction, Project, Source, Tools, UpOptions};
 use tomis_engine::{EngineKind, Environment, Target};
@@ -70,7 +70,10 @@ impl Tour {
         );
         cx.allow_parking();
         cx.update(tomis::init);
-        let opening = cx.update(|cx| tomis::open_window(environment, settings, cx));
+        let opening = cx.update(|cx| {
+            tomis::start(environment, settings, cx);
+            tomis::open_window(cx)
+        });
         let window = cx
             .foreground_executor()
             .block_test(opening)
@@ -83,6 +86,21 @@ impl Tour {
             output,
             settings_folder: None,
         }
+    }
+
+    /// Closes the window and opens another, as the tray icon does.
+    fn reopen(&mut self) {
+        self.cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
+        self.update(|window, _| window.remove_window());
+        for _ in 0..10 {
+            self.step();
+        }
+        let opening = self.cx.update(tomis::open_window);
+        self.window = self
+            .cx
+            .foreground_executor()
+            .block_test(opening)
+            .expect("open the window again");
     }
 
     /// Lets real time pass for the engine and the app alike.
@@ -493,6 +511,52 @@ fn resources() {
     }
 }
 
+/// Has Tomis start at login, in a process where that's not the user's own.
+#[cfg(target_os = "linux")]
+fn login() {
+    let folder = tempfile::tempdir().expect("create a folder");
+    let status = std::process::Command::new(std::env::current_exe().expect("this program"))
+        .arg("with-own-config")
+        .arg(folder.path())
+        .env("XDG_CONFIG_HOME", folder.path())
+        .status()
+        .expect("run this program");
+    assert!(status.success(), "the login part failed");
+}
+
+#[cfg(target_os = "linux")]
+fn with_own_config(folder: &Path) {
+    let entry = folder.join("autostart/tomis.desktop");
+    let mut tour = Tour::start(Environment::current());
+    tour.click_label("Settings");
+    tour.click_label("General");
+    tour.click("start-at-login");
+    let text = std::fs::read_to_string(&entry).expect("read the entry");
+    let program = std::env::current_exe().expect("this program");
+    let command = format!("Exec=\"{}\" --hidden", program.display());
+    assert!(text.lines().any(|line| line == command), "{text}");
+    tour.click("start-at-login");
+    assert!(!entry.exists());
+}
+
+/// Finds everything as it was after the window was closed.
+fn reopened() {
+    let sandbox = Sandbox::new();
+    sandbox.run_script("kept", "exec sleep 600", None);
+    let name = sandbox.name("kept");
+    let mut tour = Tour::start(Environment::current());
+    tour.wait_for_label(&name);
+    tour.reopen();
+    // At once, because nothing has to be loaded again.
+    tour.update(|window, _| assert!(!window.find_all_by_label(&name).is_empty()));
+    tour.click_label(&name);
+    tour.wait_for_label("Logs");
+    // What changes elsewhere doesn't close it.
+    sandbox.run_script("other", "exec sleep 600", None);
+    tour.wait_for_label(&sandbox.name("other"));
+    tour.update(|window, _| assert!(!window.find_all_by_label("Logs").is_empty()));
+}
+
 /// Shows a real download, then stops it. The image must not be here yet.
 fn pull(image: &str) {
     let mut tour = Tour::start(Environment::current());
@@ -505,6 +569,9 @@ fn pull(image: &str) {
         tour.pause();
     }
     tour.save("pulling");
+    // It goes on without the window.
+    tour.reopen();
+    tour.click_label("Images");
     tour.click_label("Stop");
     tour.wait_for("the download to stop", |window, _| {
         window.find_all_by_label("Stop").is_empty()
@@ -537,7 +604,12 @@ fn main() {
         ["without-engine"] => without_engine(),
         ["pull", image] => pull(image),
         ["containers"] => containers(),
+        ["reopened"] => reopened(),
         ["settings"] => settings(),
+        #[cfg(target_os = "linux")]
+        ["login"] => login(),
+        #[cfg(target_os = "linux")]
+        ["with-own-config", folder] => with_own_config(Path::new(folder)),
         ["stats"] => stats(),
         ["create"] => create(),
         ["projects"] => projects(),
@@ -554,7 +626,10 @@ fn main() {
         ["reconnect"] => reconnect(),
         [] => {
             containers();
+            reopened();
             settings();
+            #[cfg(target_os = "linux")]
+            login();
             stats();
             create();
             projects();
@@ -664,6 +739,50 @@ fn create() {
     assert!(containers.iter().any(|container| container.name == name
         && container.state.is_running()
         && container.volumes == [volume.as_str()]));
+
+    // Closing the window right away doesn't stop it.
+    let unseen = sandbox.name("unseen");
+    tour.click_label("Images");
+    tour.click("run-image");
+    tour.pause();
+    tour.click("new-name");
+    tour.retype(&unseen);
+    tour.fill("Command", "sleep 600");
+    tour.update(|window, cx| window.click("create", cx));
+    tour.reopen();
+    tour.wait_for_label(&unseen);
+
+    // Nor does it stop a download, which can still be stopped by hand. This
+    // one never gets anywhere.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("take a port");
+    let address = silent.local_addr().expect("an address");
+    let silent_image = format!("{address}/silent:1");
+    let start_download = |tour: &mut Tour| {
+        tour.click_image(&image);
+        tour.click("run-image");
+        tour.pause();
+        tour.click("new-image");
+        tour.retype(&silent_image);
+        tour.click("create");
+        // It's in the list behind the form.
+        tour.wait_for_label("Stop");
+    };
+    let wait_for_end = |tour: &mut Tour| {
+        tour.wait_for("the download to stop", |window, _| {
+            window.find_all_by_label("Stop").is_empty()
+        });
+    };
+    tour.click_label("Images");
+    start_download(&mut tour);
+    tour.close_dialog("cancel-create");
+    wait_for_end(&mut tour);
+    start_download(&mut tour);
+    tour.reopen();
+    tour.click_label("Images");
+    tour.wait_for_label("Stop");
+    tour.save("create-download");
+    tour.click_label("Stop");
+    wait_for_end(&mut tour);
 }
 
 /// Starts a project that has no containers yet and takes it down again.
@@ -1474,6 +1593,25 @@ fn settings() {
         font
     );
     tour.save("settings-dark");
+    tour.click_label("General");
+    tour.pause();
+    tour.save("settings-general");
+    for (click, show_icon, keep_running) in [
+        ("keep-running", true, false),
+        ("show-tray-icon", false, false),
+    ] {
+        tour.click(click);
+        tour.pause();
+        let text = saved();
+        let (_, tray) = text.split_once("\"tray\": ").expect("it's saved");
+        for (name, value) in [("show_icon", show_icon), ("keep_running", keep_running)] {
+            assert!(tray.contains(&format!("\"{name}\": {value}")), "{text}");
+        }
+    }
+    // It needs the icon.
+    tour.update(|window, _| {
+        assert_eq!(window.find("keep-running").disabled(), Some(true));
+    });
     // Only one section shows at a time.
     tour.click_label("About");
     tour.wait_for_label(concat!("Version ", env!("CARGO_PKG_VERSION")));
@@ -1547,6 +1685,20 @@ fn settings() {
     tour.pause();
     tour.save("settings-font-gone");
     assert_eq!(saved(), gone);
+    drop(tour);
+
+    // A wrong value is replaced, but nothing is said about the tray.
+    std::fs::write(&path, "{ \"check_for_updates\": 5 }").expect("write the settings");
+    let mut tour = start();
+    tour.click_label("Settings");
+    tour.click("theme-mode-dark");
+    tour.pause();
+    assert!(saved().contains("\"theme_mode\": \"dark\""), "{}", saved());
+    assert!(!saved().contains("\"tray\""), "{}", saved());
+    tour.click_label("General");
+    tour.click("keep-running");
+    tour.pause();
+    assert!(saved().contains("\"keep_running\": false"), "{}", saved());
     drop(tour);
 
     // A mistake in the file is reported, and the file left alone.

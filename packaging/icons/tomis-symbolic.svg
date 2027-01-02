@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- The column of tomis.svg in one colour, which panels replace with their
+       own. GNOME does it for paths, but not for strokes, and KDE for what has
+       this class. -->
+  <style id="current-color-scheme">.ColorScheme-Text { color: #232629; }</style>
+  <path class="ColorScheme-Text" fill="currentColor" fill-rule="evenodd" d="M2 0H14V1H2z M3 2H13A2.5 2.5 0 1 1 11 6V13H10V6H9V13H7V6H6V13H5V6A2.5 2.5 0 1 1 3 2z M3 3.75A.75 .75 0 1 0 3 5.25A.75 .75 0 1 0 3 3.75z M13 3.75A.75 .75 0 1 0 13 5.25A.75 .75 0 1 0 13 3.75z M4 14H12V15H4z M3 15H13V16H3z"/>
+</svg>

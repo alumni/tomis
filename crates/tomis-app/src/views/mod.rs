@@ -30,4 +30,5 @@ mod shell;
 mod stats;
 mod workspace;
 
-pub use workspace::Workspace;
+pub use settings::open as open_settings;
+pub use workspace::{Workspace, name as engine_name};

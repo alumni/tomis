@@ -208,10 +208,12 @@ impl ContainersView {
                 this.select(Some(id.clone()), window, cx);
             }),
         ];
+        // The store can have been connected long before this window.
+        let endpoint = store.read(cx).current().map(Engine::endpoint).cloned();
         Self {
             store,
             list,
-            endpoint: None,
+            endpoint,
             selected: None,
             awaited: None,
             panels: HashMap::new(),

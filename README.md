@@ -92,7 +92,12 @@ There's no file until something has changed. These are the usual settings:
     "icon_size": "normal"
   },
   // Or "light" or "dark".
-  "theme_mode": "system"
+  "theme_mode": "system",
+  "tray": {
+    // Whether to stay there when the window is closed.
+    "keep_running": true,
+    "show_icon": true
+  }
 }
 ```
 

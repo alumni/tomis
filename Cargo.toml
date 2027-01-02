@@ -16,6 +16,7 @@ tomis-testing = { path = "crates/tomis-testing" }
 gpui-kit = { version = "1.2", features = ["tree-sitter-yaml"] }
 bollard = "0.22"
 alacritty_terminal = "0.26"
+auto-launch = "0.6"
 dirs = "7"
 embed-resource = "3"
 flate2 = "1"
@@ -27,7 +28,10 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 jiff = { version = "1", features = ["serde"] }
 jsonc-parser = { version = "0.35", features = ["cst", "serde", "serde_json"] }
+# Its usual runtime would also become the one of the D-Bus connections of GPUI.
+ksni = { version = "0.4", default-features = false, features = ["zruntime"] }
 portable-pty = "0.9"
+raw-window-handle = "0.6"
 reqwest = { version = "0.13", default-features = false, features = ["json", "system-proxy"] }
 rfd = "0.18"
 schemars = { version = "1", features = ["semver1"] }
@@ -39,6 +43,12 @@ serde_json = "1"
 tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"
+tray-icon = { version = "0.29", default-features = false }
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+windows-registry = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
 zstd = { version = "0.14", default-features = false }
 
 # Dependencies are optimised even in dev builds: GPUI is unusably slow otherwise.

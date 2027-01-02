@@ -37,6 +37,17 @@
         }
       ]
     },
+    "tray": {
+      "default": {
+        "show_icon": true,
+        "keep_running": true
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/TraySettings"
+        }
+      ]
+    },
     "$schema": {
       "type": "string"
     }
@@ -112,6 +123,23 @@
           "description": "Whichever the system uses at the time."
         }
       ]
+    },
+    "TraySettings": {
+      "type": "object",
+      "properties": {
+        "show_icon": {
+          "type": "boolean",
+          "description": "Whether there's an icon.",
+          "default": true
+        },
+        "keep_running": {
+          "type": "boolean",
+          "description": "Whether Tomis keeps running when its window is closed. It needs the\nicon for that, and a desktop that shows it.",
+          "default": true
+        }
+      },
+      "description": "The icon next to the system's own.",
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

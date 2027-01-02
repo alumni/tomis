@@ -43,6 +43,7 @@ pub struct Settings {
     pub sidebar: SidebarSettings,
     /// Whether the app is light or dark.
     pub theme_mode: ThemeModeChoice,
+    pub tray: TraySettings,
 }
 
 impl Default for Settings {
@@ -52,6 +53,7 @@ impl Default for Settings {
             fonts: FontSettings::default(),
             sidebar: SidebarSettings::default(),
             theme_mode: ThemeModeChoice::default(),
+            tray: TraySettings::default(),
         }
     }
 }
@@ -101,7 +103,28 @@ pub enum ThemeModeChoice {
     System,
 }
 
+/// The icon next to the system's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct TraySettings {
+    /// Whether there's an icon.
+    pub show_icon: bool,
+    /// Whether Tomis keeps running when its window is closed. It needs the
+    /// icon for that, and a desktop that shows it.
+    pub keep_running: bool,
+}
+
+impl Default for TraySettings {
+    fn default() -> Self {
+        Self {
+            show_icon: true,
+            keep_running: true,
+        }
+    }
+}
+
 /// Where the settings are. Problems with it are described for the user.
+#[derive(Clone)]
 pub struct SettingsFile {
     /// `None` if the system has no place for it.
     path: Option<PathBuf>,
@@ -147,6 +170,30 @@ impl SettingsFile {
     /// Changes only what's different, so that comments and settings of other
     /// versions stay. A file that isn't JSON is left alone.
     pub(crate) fn save(&self, settings: &Settings) -> Result<(), String> {
+        self.merge_into_file(|_| values(settings))
+    }
+
+    /// Leaves what the file says about the tray as it is, unless that's what
+    /// can't be read.
+    pub(crate) fn save_without_tray(&self, settings: &Settings) -> Result<(), String> {
+        self.merge_into_file(|file| {
+            let tray = file.get("tray").and_then(|tray| tray.to_serde_value());
+            let is_readable = tray.is_none_or(|tray| TraySettings::deserialize(tray).is_ok());
+            let mut values = values(&Settings {
+                tray: TraySettings::default(),
+                ..settings.clone()
+            });
+            if is_readable {
+                values.remove("tray");
+            }
+            values
+        })
+    }
+
+    fn merge_into_file(
+        &self,
+        values: impl FnOnce(&CstObject) -> Map<String, Value>,
+    ) -> Result<(), String> {
         let path = self
             .path
             .as_ref()
@@ -154,18 +201,23 @@ impl SettingsFile {
         let before = read(path).map_err(|error| describe(path, error))?;
         let document =
             CstRootNode::parse(&before, &FORMAT).map_err(|error| describe(path, error))?;
-        let Ok(Value::Object(settings)) = serde_json::to_value(settings) else {
-            unreachable!("settings can be written as JSON");
-        };
         let object = document.object_value_or_set();
         link_schema(&object);
-        merge(&object, settings);
+        let values = values(&object);
+        merge(&object, values);
         let after = document.to_string();
         if after == before {
             return Ok(());
         }
         write(path, &after).map_err(|error| describe(path, error))
     }
+}
+
+fn values(settings: &Settings) -> Map<String, Value> {
+    let Ok(Value::Object(values)) = serde_json::to_value(settings) else {
+        unreachable!("settings can be written as JSON");
+    };
+    values
 }
 
 fn describe(path: &Path, problem: impl std::fmt::Display) -> String {
@@ -254,6 +306,10 @@ mod tests {
                 icon_size: IconSize::Small,
             },
             theme_mode: ThemeModeChoice::Dark,
+            tray: TraySettings {
+                show_icon: true,
+                keep_running: false,
+            },
         }
     }
 
@@ -288,7 +344,11 @@ mod tests {
     "collapsed": true,
     "icon_size": "small"
   },
-  "theme_mode": "dark"
+  "theme_mode": "dark",
+  "tray": {
+    "show_icon": true,
+    "keep_running": false
+  }
 }
 "#
             .replace("SCHEMA", schema::SETTINGS)
@@ -339,6 +399,10 @@ mod tests {
         "monospace": null,
     },
     "theme_mode": "dark",
+    "tray": {
+        "show_icon": true,
+        "keep_running": false,
+    },
 }
 "#
             .replace("SCHEMA", schema::SETTINGS)
@@ -421,6 +485,32 @@ mod tests {
             assert!(file.load().is_err());
             file.save(&changed()).expect("save");
             assert_eq!(file.load(), Ok(changed()));
+        }
+    }
+
+    #[test]
+    fn a_tray_that_was_not_chosen_is_not_saved() {
+        let usual = TraySettings::default();
+        let hidden = TraySettings {
+            show_icon: false,
+            ..usual
+        };
+        for (text, is_mentioned, tray) in [
+            (r#"{ "sidebar": 5 }"#, false, usual),
+            (
+                r#"{ "sidebar": 5, "tray": { "show_icon": false } }"#,
+                true,
+                hidden,
+            ),
+            // Or the file could never be read again.
+            (r#"{ "tray": { "show_icon": 5 } }"#, true, usual),
+        ] {
+            let (_folder, path, file) = file(text);
+            file.save_without_tray(&changed()).expect("save");
+            let saved = fs::read_to_string(&path).expect("read");
+            assert_eq!(saved.contains("\"tray\""), is_mentioned, "{saved}");
+            let expected = Settings { tray, ..changed() };
+            assert_eq!(file.load(), Ok(expected), "{saved}");
         }
     }
 

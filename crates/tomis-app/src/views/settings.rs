@@ -3,6 +3,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::sidebar::{SidebarItem as _, SidebarMenu, SidebarMenuItem};
@@ -24,8 +25,9 @@ use super::choice::Choice;
 use crate::assets::LARGE_APP_ICON;
 use crate::fonts::Fonts;
 use crate::format;
-use crate::settings::{FontSettings, ThemeModeChoice};
+use crate::settings::{FontSettings, ThemeModeChoice, TraySettings};
 use crate::stores::Updates;
+use crate::{login, tray};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DESCRIPTION: &str = "Manage Docker and Podman containers";
@@ -66,12 +68,14 @@ pub fn open(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Appearance,
+    General,
     About,
 }
 
 impl Section {
-    const ALL: [(Self, &'static str, IconName); 2] = [
+    const ALL: [(Self, &'static str, IconName); 3] = [
         (Self::Appearance, "Appearance", IconName::Palette),
+        (Self::General, "General", IconName::SlidersHorizontal),
         (Self::About, "About", IconName::Info),
     ];
 }
@@ -86,8 +90,10 @@ struct SettingsView {
     updates: Entity<Updates>,
     application_font: FontPicker,
     monospace_font: FontPicker,
+    starts_at_login: bool,
     _finding_fonts: Task<()>,
     _updates_changed: Subscription,
+    _tray_changed: Option<Subscription>,
 }
 
 impl SettingsView {
@@ -121,7 +127,9 @@ impl SettingsView {
                 window,
                 cx,
             ),
+            starts_at_login: login::is_enabled(),
             _finding_fonts: finding_fonts,
+            _tray_changed: tray::current(cx).map(|tray| cx.observe(&tray, |_, _, cx| cx.notify())),
         }
     }
 
@@ -164,6 +172,75 @@ impl SettingsView {
                 });
                 cx.notify();
             }))
+    }
+
+    fn general(&self, cx: &Context<Self>) -> Div {
+        let workspace = self.workspace.upgrade();
+        let settings = workspace
+            .map(|workspace| workspace.read(cx).settings().tray)
+            .unwrap_or_default();
+        let show_icon = Checkbox::new("show-tray-icon")
+            .label("Show a tray icon")
+            .checked(settings.show_icon)
+            .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                this.change_tray(|tray| tray.show_icon = *checked, window, cx);
+            }));
+        let keep_running = Checkbox::new("keep-running")
+            .label("Keep running when the window is closed")
+            .checked(settings.show_icon && settings.keep_running)
+            .disabled(!settings.show_icon)
+            .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                this.change_tray(|tray| tray.keep_running = *checked, window, cx);
+            }));
+        let start_at_login = Checkbox::new("start-at-login")
+            .label(if settings.show_icon && !tray::is_missing(cx) {
+                "Start at login, without a window"
+            } else {
+                // Without an icon, the window is the only way to find Tomis.
+                "Start at login"
+            })
+            .checked(self.starts_at_login)
+            .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                this.set_start_at_login(*checked, window, cx);
+            }));
+        let missing = tray::is_missing(cx).then(|| {
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("This desktop has no place for the icon, so closing the window quits Tomis.")
+        });
+        page()
+            .child(show_icon)
+            .child(keep_running)
+            .children(missing)
+            .child(start_at_login)
+    }
+
+    fn change_tray(
+        &self,
+        change: impl FnOnce(&mut TraySettings),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = self.workspace.update(cx, |workspace, cx| {
+            workspace.change_settings(|settings| change(&mut settings.tray), window, cx);
+        });
+        cx.notify();
+    }
+
+    fn set_start_at_login(
+        &mut self,
+        is_enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(problem) = login::set(is_enabled) {
+            let notification = Notification::warning(problem)
+                .title("Couldn't change whether Tomis starts at login");
+            window.push_notification(notification, cx);
+        }
+        self.starts_at_login = login::is_enabled();
+        cx.notify();
     }
 
     fn about(&self, cx: &Context<Self>) -> Div {
@@ -453,6 +530,7 @@ impl Render for SettingsView {
             .into_any_element();
         let content = match self.section {
             Section::Appearance => self.appearance(cx),
+            Section::General => self.general(cx),
             Section::About => self.about(cx),
         };
         h_flex()
