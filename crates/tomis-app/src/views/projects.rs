@@ -126,10 +126,12 @@ impl ProjectsView {
                 this.select(key, window, cx);
             }),
         ];
+        // The store can have been connected long before this window.
+        let endpoint = store.read(cx).current().map(Engine::endpoint).cloned();
         Self {
             store,
             list,
-            endpoint: None,
+            endpoint,
             panel: None,
             _subscriptions: subscriptions,
         }

@@ -1,7 +1,7 @@
 //! Uses the real UI on a real engine and saves what it looks like.
 //!
 //! `cargo test -p tomis --test tour` writes to `target/tour`. Add `-- ` and the
-//! name of a part to run only that: containers, settings, stats, create,
+//! name of a part to run only that: containers, reopened, settings, stats, create,
 //! projects, project-tabs, terminal-panel, pods, machines, resources or reconnect. The part called readme
 //! makes the pictures in `docs`.
 
@@ -95,7 +95,6 @@ impl Tour {
             .foreground_executor()
             .block_test(opening)
             .expect("open another window");
-        self.pause();
     }
 
     /// Lets real time pass for the engine and the app alike.
@@ -506,6 +505,21 @@ fn resources() {
     }
 }
 
+/// What's selected stays so in a window that was opened later than the store.
+fn reopened() {
+    let sandbox = Sandbox::new();
+    sandbox.run_script("kept", "exec sleep 600", None);
+    let name = sandbox.name("kept");
+    let mut tour = Tour::start(Environment::current());
+    tour.wait_for_label(&name);
+    tour.reopen();
+    tour.click_label(&name);
+    tour.wait_for_label("Logs");
+    sandbox.run_script("other", "exec sleep 600", None);
+    tour.wait_for_label(&sandbox.name("other"));
+    tour.update(|window, _| assert!(!window.find_all_by_label("Logs").is_empty()));
+}
+
 /// Shows a real download, then stops it. The image must not be here yet.
 fn pull(image: &str) {
     let mut tour = Tour::start(Environment::current());
@@ -550,6 +564,7 @@ fn main() {
         ["without-engine"] => without_engine(),
         ["pull", image] => pull(image),
         ["containers"] => containers(),
+        ["reopened"] => reopened(),
         ["settings"] => settings(),
         ["stats"] => stats(),
         ["create"] => create(),
@@ -567,6 +582,7 @@ fn main() {
         ["reconnect"] => reconnect(),
         [] => {
             containers();
+            reopened();
             settings();
             stats();
             create();
