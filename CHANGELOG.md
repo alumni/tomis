@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Starting Tomis while it's running brings its window to the front instead of opening another. On Wayland, the desktop may only point the window out.
 - The right-click menu of an Inspect or Configuration tab no longer lists “Go to Definition” and “Show Code Actions”, which did nothing.
 - The right-click menu of a text field shows Ctrl+V for Paste instead of Shift+Insert. Both still work.
 

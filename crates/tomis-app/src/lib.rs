@@ -4,6 +4,7 @@ pub mod appearance;
 mod assets;
 mod fonts;
 mod format;
+mod instance;
 mod runtime;
 mod schema;
 mod settings;
@@ -11,6 +12,8 @@ mod state;
 mod stores;
 mod views;
 
+use futures::StreamExt as _;
+use futures::channel::mpsc;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::input::Paste;
 use gpui_kit::prelude::*;
@@ -41,8 +44,21 @@ struct Workspaces(Vec<(AnyWindowHandle, WeakEntity<views::Workspace>)>);
 
 impl Global for Workspaces {}
 
-/// Runs the app until the user quits.
+/// Runs the app until the user quits. If it's already running, that one shows
+/// its window instead.
 pub fn run() {
+    let settings = SettingsFile::usual();
+    let folder = dirs::runtime_dir().or_else(|| settings.folder().map(Into::into));
+    let requests = match folder.map(|folder| instance::claim(&folder)) {
+        Some(Ok(None)) => {
+            // It keeps its own environment, such as `DOCKER_HOST`.
+            eprintln!("Tomis is already running, so this showed its window.");
+            return;
+        }
+        Some(Ok(Some(instance))) => Some(instance.requests()),
+        // Two windows are better than none.
+        Some(Err(_)) | None => None,
+    };
     gpui_kit::application().with_assets(Assets).run(|cx| {
         init(cx);
         cx.on_window_closed(|cx, _| {
@@ -51,9 +67,42 @@ pub fn run() {
             }
         })
         .detach();
-        open_window(Environment::current(), SettingsFile::usual(), cx).detach_and_log_err(cx);
+        let opening = open_window(Environment::current(), settings, cx);
+        cx.spawn(async move |cx| {
+            if let Err(error) = opening.await {
+                // Without a window, nobody could quit it or start another.
+                eprintln!("Tomis can't open its window: {error:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+        if let Some(requests) = requests {
+            show_on(requests, cx);
+        }
         cx.activate(true);
     });
+}
+
+/// Brings the window to the front whenever the app is started again.
+fn show_on(mut requests: mpsc::UnboundedReceiver<instance::Request>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Some(request) = requests.next().await {
+            let shown = cx.update(|cx| {
+                cx.activate(true);
+                let mut shown = false;
+                for window in cx.windows() {
+                    let shows = window.update(cx, |_, window, _| window.activate_window());
+                    shown |= shows.is_ok();
+                }
+                shown
+            });
+            // There's none yet while the app starts, and none any more while it quits.
+            if shown {
+                request.answer();
+            }
+        }
+    })
+    .detach();
 }
 
 /// Sets up everything windows rely on.

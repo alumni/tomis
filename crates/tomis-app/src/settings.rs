@@ -126,6 +126,10 @@ impl SettingsFile {
         }
     }
 
+    pub(crate) fn folder(&self) -> Option<&Path> {
+        self.path.as_deref().and_then(Path::parent)
+    }
+
     /// What the app keeps for itself is next to the settings.
     pub(crate) fn state_file(&self) -> StateFile {
         let path = self.path.as_ref();

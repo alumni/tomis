@@ -9,3 +9,4 @@ Terminal=false
 Categories=Development;
 Keywords=docker;podman;container;compose;
 StartupWMClass=tomis
+SingleMainWindow=true
