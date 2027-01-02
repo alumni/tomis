@@ -82,7 +82,8 @@ pub fn goes_on(cx: &App) -> bool {
 }
 
 /// Shows the window or quits, for whoever asks. `open` is for when there's no
-/// window. It's all one after another, so that there's never more than one.
+/// window. It's all one after another, so that there's never more than one. Ends
+/// if the app quits because nobody could reach it.
 pub async fn serve<W: 'static>(
     events: impl Stream<Item = Event>,
     requests: impl Stream<Item = Request>,
@@ -99,7 +100,19 @@ pub async fn serve<W: 'static>(
                 match (shown, request) {
                     (Ok(()), Some(request)) => request.answer(),
                     (Ok(()), None) => {}
-                    (Err(error), _) => eprintln!("Tomis can't show its window: {error:#}"),
+                    (Err(error), _) => {
+                        eprintln!("Tomis can't show its window: {error:#}");
+                        let is_lost = cx.update(|cx| {
+                            let is_lost = cx.windows().is_empty() && !goes_on(cx);
+                            if is_lost {
+                                cx.quit();
+                            }
+                            is_lost
+                        });
+                        if is_lost {
+                            return;
+                        }
+                    }
                 }
             }
             Event::Quit => cx.update(|cx| cx.quit()),
@@ -182,6 +195,20 @@ mod tests {
         assert!(cx.windows().is_empty());
         ask(cx);
         assert_eq!((opened.get(), cx.windows().len()), (2, 1));
+    }
+
+    #[gpui_kit::test]
+    fn it_ends_if_nobody_could_reach_it(cx: &mut TestAppContext) {
+        let (events, received) = mpsc::unbounded();
+        let open = |_: &mut App| Task::ready(Err::<(), _>(std::fmt::Error.into()));
+        let serving = cx.update(|cx| {
+            cx.spawn(async move |cx| serve(received, stream::empty(), open, cx).await)
+        });
+        cx.run_until_parked();
+        assert!(!serving.is_ready());
+        events.unbounded_send(Event::Show).expect("it listens");
+        cx.run_until_parked();
+        assert!(serving.is_ready());
     }
 
     #[gpui_kit::test]
