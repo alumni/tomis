@@ -6,6 +6,7 @@ mod background;
 mod fonts;
 mod format;
 mod instance;
+mod login;
 mod runtime;
 mod schema;
 mod settings;
@@ -86,9 +87,22 @@ pub fn run() {
             }
         })
         .detach();
-        let opening = open_window(Environment::current(), settings, cx);
+        let goes_to_tray = settings.load().unwrap_or_default().close_to_tray;
+        let is_hidden = std::env::args_os().any(|argument| argument == login::HIDDEN);
+        start(Environment::current(), settings, cx);
+        let opening = if is_hidden && goes_to_tray {
+            background::start_hidden(cx);
+            None
+        } else {
+            Some(reopen_window(cx))
+        };
+        if opening.is_some() {
+            cx.activate(true);
+        }
         cx.spawn(async move |cx| {
-            if let Err(error) = opening.await {
+            if let Some(opening) = opening
+                && let Err(error) = opening.await
+            {
                 // Without a window, nobody could quit it or start another.
                 eprintln!("Tomis can't open its window: {error:#}");
                 cx.update(|cx| cx.quit());
@@ -101,7 +115,6 @@ pub fn run() {
             background::serve(asked, requests, reopen_window, cx).await;
         })
         .detach();
-        cx.activate(true);
     });
 }
 
@@ -156,6 +169,12 @@ pub fn open_window(
     settings: SettingsFile,
     cx: &mut App,
 ) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+    start(environment, settings, cx);
+    reopen_window(cx)
+}
+
+/// Starts what goes on with and without a window.
+fn start(environment: Environment, settings: SettingsFile, cx: &mut App) {
     let store = cx.new(|cx| stores::EngineStore::new(environment, settings.state_file(), cx));
     let lasting = Lasting {
         store,
@@ -164,10 +183,9 @@ pub fn open_window(
         settings,
     };
     cx.set_global(lasting);
-    reopen_window(cx)
 }
 
-/// Opens another window after the one before was closed.
+/// Opens a window on what was started, after the one before was closed.
 pub fn reopen_window(cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
     let Lasting {
         store,

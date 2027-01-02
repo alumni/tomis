@@ -3,6 +3,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::sidebar::{SidebarItem as _, SidebarMenu, SidebarMenuItem};
@@ -24,6 +25,7 @@ use super::choice::Choice;
 use crate::assets::LARGE_APP_ICON;
 use crate::fonts::Fonts;
 use crate::format;
+use crate::login;
 use crate::settings::{FontSettings, ThemeModeChoice};
 use crate::stores::Updates;
 
@@ -88,6 +90,7 @@ struct SettingsView {
     updates: Entity<Updates>,
     application_font: FontPicker,
     monospace_font: FontPicker,
+    starts_at_login: bool,
     _finding_fonts: Task<()>,
     _updates_changed: Subscription,
 }
@@ -123,6 +126,7 @@ impl SettingsView {
                 window,
                 cx,
             ),
+            starts_at_login: login::is_enabled(),
             _finding_fonts: finding_fonts,
         }
     }
@@ -131,21 +135,45 @@ impl SettingsView {
         let workspace = self.workspace.upgrade();
         let closes_to_tray =
             workspace.is_some_and(|workspace| workspace.read(cx).settings().close_to_tray);
-        page().child(
-            Checkbox::new("close-to-tray")
-                .label("Keep running in the tray when the window is closed")
-                .checked(closes_to_tray)
-                .on_change(cx.listener(|this, checked: &bool, window, cx| {
-                    let _ = this.workspace.update(cx, |workspace, cx| {
-                        workspace.change_settings(
-                            |settings| settings.close_to_tray = *checked,
-                            window,
-                            cx,
-                        );
-                    });
-                    cx.notify();
-                })),
-        )
+        let close_to_tray = Checkbox::new("close-to-tray")
+            .label("Keep running in the tray when the window is closed")
+            .checked(closes_to_tray)
+            .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                let _ = this.workspace.update(cx, |workspace, cx| {
+                    workspace.change_settings(
+                        |settings| settings.close_to_tray = *checked,
+                        window,
+                        cx,
+                    );
+                });
+                cx.notify();
+            }));
+        let start_at_login = Checkbox::new("start-at-login")
+            .label(if closes_to_tray {
+                "Start in the tray at login"
+            } else {
+                "Start at login"
+            })
+            .checked(self.starts_at_login)
+            .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                this.set_start_at_login(*checked, window, cx);
+            }));
+        page().child(close_to_tray).child(start_at_login)
+    }
+
+    fn set_start_at_login(
+        &mut self,
+        is_enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(problem) = login::set(is_enabled) {
+            let notification = Notification::warning(problem)
+                .title("Couldn't change whether Tomis starts at login");
+            window.push_notification(notification, cx);
+        }
+        self.starts_at_login = login::is_enabled();
+        cx.notify();
     }
 
     fn appearance(&self, cx: &Context<Self>) -> Div {
