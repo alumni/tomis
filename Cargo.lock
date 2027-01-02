@@ -7934,6 +7934,7 @@ dependencies = [
  "tomis-terminal",
  "tomis-testing",
  "tray-icon",
+ "windows-registry 0.6.1",
 ]
 
 [[package]]
