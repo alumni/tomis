@@ -17,8 +17,29 @@ pub type Events = mpsc::UnboundedSender<Event>;
 const SHOW: &str = "Show Tomis";
 const QUIT: &str = "Quit";
 
+/// The app's icon in one colour, which the system replaces with its own.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const SYMBOL: &str = include_str!("../../../packaging/icons/tomis-symbolic.svg");
+
+/// Draws the icon in black, as RGBA, with its width and height.
+#[cfg(any(target_os = "macos", test))]
+fn symbol(cx: &gpui_kit::App) -> Result<(Vec<u8>, u32, u32), Box<dyn std::error::Error>> {
+    // Twice its size, for the screens of Macs.
+    let image = cx
+        .svg_renderer()
+        .render_single_frame(SYMBOL.as_bytes(), 2.)?;
+    let size = image.size(0);
+    let mut pixels = image.as_bytes(0).ok_or("There's no image.")?.to_vec();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel[..3].fill(0);
+    }
+    Ok((pixels, size.width.0.try_into()?, size.height.0.try_into()?))
+}
+
 #[cfg(target_os = "linux")]
 mod system {
+    use std::io::{self, ErrorKind};
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -26,9 +47,13 @@ mod system {
     use ksni::menu::StandardItem;
     use ksni::{Category, Error, Handle, Icon, MenuItem, ToolTip, TrayMethods as _};
 
-    use super::{Event, Events, QUIT, SHOW};
+    use super::{Event, Events, QUIT, SHOW, SYMBOL};
 
-    /// Desktops take the one that they need to scale the least.
+    /// Panels replace the colour of icons whose names end like this.
+    const SYMBOL_NAME: &str = "tomis-symbolic";
+
+    /// For panels that don't find the other one. They take the one that they need
+    /// to scale the least.
     const ICONS: [&[u8]; 2] = [
         include_bytes!("../../../packaging/icons/32.png"),
         include_bytes!("../../../packaging/icons/128.png"),
@@ -49,6 +74,7 @@ mod system {
             let item = Item {
                 events,
                 has_desktop: has_desktop.clone(),
+                symbol_folder: write_symbol().ok(),
             };
             let started = has_started.clone();
             let service = cx.background_executor().spawn(async move {
@@ -86,6 +112,18 @@ mod system {
     struct Item {
         events: Events,
         has_desktop: Arc<AtomicBool>,
+        symbol_folder: Option<PathBuf>,
+    }
+
+    /// Puts the icon where panels can read it, as Tomis may not be installed.
+    fn write_symbol() -> io::Result<PathBuf> {
+        let folder = dirs::runtime_dir()
+            .or_else(dirs::cache_dir)
+            .ok_or(ErrorKind::NotFound)?
+            .join(crate::APP_ID)
+            .join("icons");
+        crate::settings::write(&folder.join(format!("{SYMBOL_NAME}.svg")), SYMBOL)?;
+        Ok(folder)
     }
 
     impl Item {
@@ -108,7 +146,16 @@ mod system {
             Category::ApplicationStatus
         }
 
-        // Not by its name, which needs `tomis.svg` to be installed.
+        fn icon_name(&self) -> String {
+            let name = self.symbol_folder.as_ref().map(|_| SYMBOL_NAME);
+            name.unwrap_or_default().into()
+        }
+
+        fn icon_theme_path(&self) -> String {
+            let folder = self.symbol_folder.as_ref();
+            folder.map_or_else(String::new, |folder| folder.display().to_string())
+        }
+
         fn icon_pixmap(&self) -> Vec<Icon> {
             ICONS.iter().copied().filter_map(icon).collect()
         }
@@ -171,6 +218,17 @@ mod system {
     mod tests {
         use super::*;
 
+        #[gpui_kit::test]
+        fn the_symbol_can_be_drawn(cx: &mut gpui_kit::TestAppContext) {
+            let (pixels, width, height) =
+                cx.update(|cx| super::super::symbol(cx).expect("draw it"));
+            assert_eq!(pixels.len() as u32, width * height * 4);
+            assert!(width == height && width >= 32, "{width}");
+            let solid = pixels.as_chunks::<4>().0.iter();
+            let solid = solid.filter(|pixel| **pixel == [0, 0, 0, 255]).count();
+            assert!(solid > 100 && solid < pixels.len() / 8, "{solid}");
+        }
+
         #[test]
         fn the_icons_can_be_read() {
             let icons: Vec<_> = ICONS.iter().filter_map(|png| icon(png)).collect();
@@ -187,6 +245,7 @@ mod system {
             let mut item = Item {
                 events,
                 has_desktop: Arc::new(AtomicBool::new(true)),
+                symbol_folder: None,
             };
             for entry in ksni::Tray::menu(&item) {
                 if let MenuItem::Standard(entry) = entry {
@@ -202,6 +261,7 @@ mod system {
             let item = Item {
                 events: futures::channel::mpsc::unbounded().0,
                 has_desktop: Arc::new(AtomicBool::new(true)),
+                symbol_folder: None,
             };
             let tray = Tray {
                 has_started: Arc::new(AtomicBool::new(false)),
@@ -237,8 +297,8 @@ mod system {
     impl Tray {
         /// Only for the main thread, which the system asks for. All icons of a
         /// process have to use the same channel.
-        pub fn new(events: Events, _: &App) -> Self {
-            let icon = build(events);
+        pub fn new(events: Events, cx: &App) -> Self {
+            let icon = build(events, cx);
             if let Err(error) = &icon {
                 eprintln!("Tomis can't be in the tray: {error}");
             }
@@ -251,7 +311,7 @@ mod system {
         }
     }
 
-    fn build(events: Events) -> Result<TrayIcon, Box<dyn std::error::Error>> {
+    fn build(events: Events, cx: &App) -> Result<TrayIcon, Box<dyn std::error::Error>> {
         let show = MenuItem::new(SHOW, true, None);
         let quit = MenuItem::new(QUIT, true, None);
         let menu = Menu::new();
@@ -283,27 +343,23 @@ mod system {
                 }
             }));
         }
-        let icon = TrayIconBuilder::new()
+        let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(cfg!(target_os = "macos"))
-            .with_tooltip(crate::APP_NAME)
-            .with_icon(icon()?)
-            .build()?;
-        Ok(icon)
-    }
-
-    /// The one that `tomis.rc` adds to the executable.
-    #[cfg(windows)]
-    fn icon() -> Result<Icon, Box<dyn std::error::Error>> {
-        Ok(Icon::from_resource(1, None)?)
-    }
-
-    #[cfg(target_os = "macos")]
-    fn icon() -> Result<Icon, Box<dyn std::error::Error>> {
-        let png = include_bytes!("../../../packaging/icons/128.png");
-        let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)?;
-        let image = image.into_rgba8();
-        let (width, height) = image.dimensions();
-        Ok(Icon::from_rgba(image.into_raw(), width, height)?)
+            .with_tooltip(crate::APP_NAME);
+        // The menu bar gives it its colour.
+        #[cfg(target_os = "macos")]
+        let builder = {
+            let (pixels, width, height) = super::symbol(cx)?;
+            builder.with_icon_templated(Icon::from_rgba(pixels, width, height)?)
+        };
+        // The one that `tomis.rc` adds to the executable. The taskbar leaves icons
+        // as they are, whether it's light or dark.
+        #[cfg(windows)]
+        let builder = {
+            let _ = cx;
+            builder.with_icon(Icon::from_resource(1, None)?)
+        };
+        Ok(builder.build()?)
     }
 }

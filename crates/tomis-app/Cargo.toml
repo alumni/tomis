@@ -78,9 +78,6 @@ workspace = true
 image.workspace = true
 ksni.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-image.workspace = true
-
 [build-dependencies]
 embed-resource.workspace = true
 
