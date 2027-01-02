@@ -21,7 +21,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Axis, Context, DragMoveEvent, Empty, Entity, FontWeight, MouseButton,
     MouseMoveEvent, Pixels, Point, Rems, Render, SharedString, Subscription, TestSupportExt as _,
-    TextStyle, Window, deferred, div, img, px, relative, rems,
+    TextStyle, Window, deferred, div, px, relative, rems, svg,
 };
 use tomis_engine::resources::{Image, Network, Volume};
 use tomis_engine::{Advice, Engine, EngineKind, Target, machine};
@@ -33,7 +33,7 @@ use super::pods::PodsView;
 use super::projects::ProjectsView;
 use super::resources::{ResourceView, Used};
 use super::settings::{self, LATEST_RELEASE};
-use crate::assets::APP_ICON;
+use crate::assets::SYMBOL_ICON;
 use crate::settings::{IconSize, Settings, SettingsFile};
 use crate::state::{PanelState, SidebarState, StateFile};
 use crate::stores::{Connection, EngineStore, Notice, Place, Updates};
@@ -486,7 +486,13 @@ impl Workspace {
             .gap_1p5()
             .text_size(name_size)
             .font_medium()
-            .child(img(APP_ICON).flex_none().size_4())
+            .child(
+                svg()
+                    .path(SYMBOL_ICON)
+                    .flex_none()
+                    .size_4()
+                    .text_color(cx.theme().foreground),
+            )
             .child(name);
         div()
             .flex_none()

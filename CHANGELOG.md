@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The icon in the title bar is in one colour, that of the name next to it.
 - Tomis has an icon in the tray, and keeps running when its window is closed, along with downloads, Compose jobs and the terminals at the bottom. What goes wrong meanwhile is shown in the next window. The icon's menu shows the window again or quits. A new setting turns this off, and without a tray, closing the window still quits.
 - The image that a new container needs is listed with the other downloads while it's downloaded, and can be stopped there.
 - Tomis can start in the tray at login. It's off unless it's turned on in the settings.
