@@ -45,6 +45,7 @@ minimum-system-version = "12.0"
 signing-identity = "-"
 
 [dependencies]
+auto-launch.workspace = true
 dirs.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true

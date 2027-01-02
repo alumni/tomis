@@ -1,5 +1,7 @@
 //! Keeps the app running without a window, and brings the window back.
 
+use std::time::Duration;
+
 use futures::channel::mpsc;
 use futures::{Stream, StreamExt as _, stream};
 use gpui_kit::{App, AsyncApp, Global, Task};
@@ -28,6 +30,28 @@ pub fn init(cx: &mut App) -> mpsc::UnboundedReceiver<Event> {
     })
     .detach();
     receiver
+}
+
+/// How long the desktop may take to have a tray after the user has logged in.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Goes on without a window from the start. If there's no tray in the end, the
+/// window opens after all, or nobody would know that the app runs.
+pub fn start_hidden(cx: &mut App) {
+    set_close_to_tray(true, cx);
+    wait_for_tray(cx);
+}
+
+fn wait_for_tray(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(PATIENCE).await;
+        cx.update(|cx| {
+            if cx.windows().is_empty() && !goes_on(cx) {
+                ask_to_show(cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// Shows the window, as if the icon had been clicked.
@@ -158,6 +182,23 @@ mod tests {
         assert!(cx.windows().is_empty());
         ask(cx);
         assert_eq!((opened.get(), cx.windows().len()), (2, 1));
+    }
+
+    #[gpui_kit::test]
+    fn without_a_tray_it_does_not_stay_hidden(cx: &mut TestAppContext) {
+        let mut asked = cx.update(|cx| {
+            let (events, asked) = mpsc::unbounded();
+            // The app's own icon would be next to the user's.
+            cx.set_global(Background { events, tray: None });
+            wait_for_tray(cx);
+            asked
+        });
+        cx.executor().advance_clock(PATIENCE / 2);
+        cx.run_until_parked();
+        assert!(asked.try_recv().is_err(), "it may still come");
+        cx.executor().advance_clock(PATIENCE);
+        cx.run_until_parked();
+        assert_eq!(asked.try_recv(), Ok(Event::Show));
     }
 
     #[gpui_kit::test]
