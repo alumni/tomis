@@ -3,7 +3,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use futures::future::OptionFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
@@ -70,6 +70,7 @@ pub enum Place {
 }
 
 /// How something the user asked for turned out.
+#[derive(Clone)]
 pub enum Notice {
     Done(SharedString),
     /// The user wants to see something.
@@ -528,18 +529,23 @@ impl EngineStore {
             .change(|state| state.set_projects_of(&address, &self.opened));
     }
 
-    /// Tells everyone about a container that was just created.
-    pub fn report_created(&mut self, created: Created, cx: &mut Context<Self>) {
+    /// Tells everyone about a container that was just created. Shows it only
+    /// if the user is still waiting for it.
+    pub fn report_created(&mut self, created: Created, is_awaited: bool, cx: &mut Context<Self>) {
         if !created.warnings.is_empty() {
             cx.emit(Notice::Warning {
                 title: "Created, but not quite as asked".into(),
                 message: created.warnings.join("\n").into(),
             });
         }
-        cx.emit(Notice::Show(Place::Container {
-            id: created.id,
-            tab: None,
-        }));
+        cx.emit(if is_awaited {
+            Notice::Show(Place::Container {
+                id: created.id,
+                tab: None,
+            })
+        } else {
+            Notice::Done("Created the container".into())
+        });
         self.refresh();
     }
 
@@ -622,9 +628,32 @@ impl EngineStore {
 
     /// Downloads an image.
     pub fn pull(&mut self, reference: &str, cx: &mut Context<Self>) {
-        let Some(engine) = self.engine() else {
-            return;
-        };
+        if let Some(engine) = self.engine().cloned() {
+            self.start_pull(&engine, reference, None, cx);
+        }
+    }
+
+    /// Downloads an image that's needed for something else, which then tells
+    /// the user how it went. It's listed as any other. Returns its ID, and the
+    /// result, which never comes if the download is stopped.
+    pub fn pull_for(
+        &mut self,
+        engine: &Engine,
+        reference: &str,
+        cx: &mut Context<Self>,
+    ) -> (usize, oneshot::Receiver<tomis_engine::Result<()>>) {
+        let (sender, pulled) = oneshot::channel();
+        let id = self.start_pull(engine, reference, Some(sender), cx);
+        (id, pulled)
+    }
+
+    fn start_pull(
+        &mut self,
+        engine: &Engine,
+        reference: &str,
+        waiting: Option<oneshot::Sender<tomis_engine::Result<()>>>,
+        cx: &mut Context<Self>,
+    ) -> usize {
         let mut progress = runtime::stream(cx, 64, engine.pull(reference));
         self.pulls_started += 1;
         let id = self.pulls_started;
@@ -659,13 +688,20 @@ impl EngineStore {
                 let Some(index) = this.pulls.iter().position(|pull| pull.id == id) else {
                     return;
                 };
-                match result {
-                    Ok(()) => {
+                match (waiting, result) {
+                    (Some(waiting), result) => {
+                        this.pulls.remove(index);
+                        // Fails if it isn't needed any more.
+                        let _ = waiting.send(result);
+                    }
+                    (None, Ok(())) => {
                         let pull = this.pulls.remove(index);
                         cx.emit(Notice::Done(format!("Pulled {}", pull.reference).into()));
                     }
                     // Stays, so the user can read it and try again.
-                    Err(error) => this.pulls[index].error = Some(error.to_string().into()),
+                    (None, Err(error)) => {
+                        this.pulls[index].error = Some(error.to_string().into());
+                    }
                 }
                 this.refresh();
                 cx.notify();
@@ -680,6 +716,7 @@ impl EngineStore {
             _work: work,
         });
         cx.notify();
+        id
     }
 
     /// Stops a download, or clears one that failed.
