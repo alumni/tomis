@@ -85,6 +85,19 @@ impl Tour {
         }
     }
 
+    /// Closes the window and opens another one.
+    fn reopen(&mut self) {
+        self.update(|window, _| window.remove_window());
+        self.step();
+        let opening = self.cx.update(tomis::reopen_window);
+        self.window = self
+            .cx
+            .foreground_executor()
+            .block_test(opening)
+            .expect("open another window");
+        self.pause();
+    }
+
     /// Lets real time pass for the engine and the app alike.
     fn step(&mut self) {
         const STEP: Duration = Duration::from_millis(20);
@@ -946,6 +959,21 @@ fn terminal_panel() {
     });
     assert_eq!(tabs(&mut tour, &at_home), 1);
 
+    // Without a window, the shells go on, and are there again in the next one.
+    let left = folder.join("left-open");
+    tour.click_label(&at_home);
+    tour.update(|window, cx| {
+        let command = format!("sleep 1; touch '{}'", left.display());
+        window.input(&command, cx);
+        window.press("enter", cx);
+    });
+    tour.reopen();
+    tour.wait_for_label(&at_home);
+    assert_eq!(tabs(&mut tour, &at_home), 1);
+    assert_eq!(tabs(&mut tour, &in_project), 1);
+    tour.wait_for("the shell to go on", |_, _| left.exists());
+    tour.save("panel-reopened");
+
     // The next time, the panel opens as high as it was left.
     let kept = tour.settings_folder.take().expect("a folder");
     drop(tour);
@@ -1457,6 +1485,16 @@ fn settings() {
     );
     tour.click_label("Settings");
     tour.pause();
+    tour.save("settings-general");
+    assert!(saved().contains("\"close_to_tray\": true"), "{}", saved());
+    for expected in ["false", "true"] {
+        tour.click("close-to-tray");
+        tour.pause();
+        let expected = format!("\"close_to_tray\": {expected}");
+        assert!(saved().contains(&expected), "{}", saved());
+    }
+    tour.click_label("Appearance");
+    tour.pause();
     tour.save("settings-light");
     tour.click("theme-mode-dark");
     tour.pause();
@@ -1526,6 +1564,7 @@ fn settings() {
         font
     );
     tour.click_label("Settings");
+    tour.click_label("Appearance");
     tour.click("theme-mode-system");
     pick_font(&mut tour, "application-font", "Default");
     assert!(!tour.update(|_, cx| cx.theme().mode.is_dark()));
@@ -1544,6 +1583,7 @@ fn settings() {
         font
     );
     tour.click_label("Settings");
+    tour.click_label("Appearance");
     tour.pause();
     tour.save("settings-font-gone");
     assert_eq!(saved(), gone);

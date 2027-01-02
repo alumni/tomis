@@ -2,6 +2,7 @@
 
 pub mod appearance;
 mod assets;
+mod background;
 mod fonts;
 mod format;
 mod instance;
@@ -10,16 +11,17 @@ mod schema;
 mod settings;
 mod state;
 mod stores;
+mod tray;
 mod views;
 
-use futures::StreamExt as _;
-use futures::channel::mpsc;
+use futures::future::Either;
+use futures::stream;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::input::Paste;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Global, KeyBinding, Task, TitlebarOptions, WeakEntity, WindowBounds,
-    WindowDecorations, WindowOptions, actions, px, size,
+    AnyWindowHandle, App, Entity, Global, KeyBinding, QuitMode, Task, TitlebarOptions, WeakEntity,
+    WindowBounds, WindowDecorations, WindowOptions, actions, px, size,
 };
 use tomis_engine::Environment;
 
@@ -37,6 +39,17 @@ const PASTE: &str = if cfg!(target_os = "macos") {
 };
 
 actions!(tomis, [Quit, ToggleTerminal]);
+
+/// What stays when the window is closed, and is there again in the next one.
+#[derive(Clone)]
+struct Lasting {
+    store: Entity<stores::EngineStore>,
+    updates: Entity<stores::Updates>,
+    panel: Entity<views::BottomPanel>,
+    settings: SettingsFile,
+}
+
+impl Global for Lasting {}
 
 /// The windows' contents, for what's asked of the app as a whole.
 #[derive(Default)]
@@ -59,10 +72,16 @@ pub fn run() {
         // Two windows are better than none.
         Some(Err(_)) | None => None,
     };
-    gpui_kit::application().with_assets(Assets).run(|cx| {
+    let application = gpui_kit::application().with_assets(Assets);
+    // macOS does this for a click in the Dock while there's no window.
+    application.on_reopen(background::ask_to_show);
+    application.run(|cx| {
         init(cx);
+        // Otherwise it quits with the last window wherever that's usual.
+        cx.set_quit_mode(QuitMode::Explicit);
+        let asked = background::init(cx);
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            if cx.windows().is_empty() && !background::goes_on(cx) {
                 cx.quit();
             }
         })
@@ -73,36 +92,17 @@ pub fn run() {
                 // Without a window, nobody could quit it or start another.
                 eprintln!("Tomis can't open its window: {error:#}");
                 cx.update(|cx| cx.quit());
+                return;
             }
+            let requests = match requests {
+                Some(requests) => Either::Left(requests),
+                None => Either::Right(stream::empty()),
+            };
+            background::serve(asked, requests, reopen_window, cx).await;
         })
         .detach();
-        if let Some(requests) = requests {
-            show_on(requests, cx);
-        }
         cx.activate(true);
     });
-}
-
-/// Brings the window to the front whenever the app is started again.
-fn show_on(mut requests: mpsc::UnboundedReceiver<instance::Request>, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        while let Some(request) = requests.next().await {
-            let shown = cx.update(|cx| {
-                cx.activate(true);
-                let mut shown = false;
-                for window in cx.windows() {
-                    let shows = window.update(cx, |_, window, _| window.activate_window());
-                    shown |= shows.is_ok();
-                }
-                shown
-            });
-            // There's none yet while the app starts, and none any more while it quits.
-            if shown {
-                request.answer();
-            }
-        }
-    })
-    .detach();
 }
 
 /// Sets up everything windows rely on.
@@ -150,11 +150,31 @@ fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// Opens the first window.
 pub fn open_window(
     environment: Environment,
     settings: SettingsFile,
     cx: &mut App,
 ) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+    let store = cx.new(|cx| stores::EngineStore::new(environment, settings.state_file(), cx));
+    let lasting = Lasting {
+        store,
+        updates: cx.new(|_| stores::Updates::new(settings.state_file())),
+        panel: cx.new(|_| views::BottomPanel::default()),
+        settings,
+    };
+    cx.set_global(lasting);
+    reopen_window(cx)
+}
+
+/// Opens another window after the one before was closed.
+pub fn reopen_window(cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+    let Lasting {
+        store,
+        updates,
+        panel,
+        settings,
+    } = cx.global::<Lasting>().clone();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(720.)), cx)),
         window_min_size: Some(size(px(720.), px(480.))),
@@ -170,11 +190,12 @@ pub fn open_window(
         ..TitleBar::window_options()
     };
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
-        let store = cx.new(|cx| stores::EngineStore::new(environment, settings.state_file(), cx));
-        let updates = cx.new(|_| stores::Updates::new(settings.state_file()));
-        let workspace = cx.new(|cx| views::Workspace::new(store, updates, settings, window, cx));
+        let workspace =
+            cx.new(|cx| views::Workspace::new(store, updates, panel, settings, window, cx));
         let known = (window.window_handle(), workspace.downgrade());
-        cx.default_global::<Workspaces>().0.push(known);
+        let workspaces = &mut cx.default_global::<Workspaces>().0;
+        workspaces.retain(|(_, workspace)| workspace.is_upgradable());
+        workspaces.push(known);
         workspace
     });
     cx.spawn(async move |_| Ok(opening.await?.0))
